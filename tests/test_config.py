@@ -14,15 +14,15 @@ class ConfigTests(unittest.TestCase):
         names = {kernel.name for kernel in config.kernels}
         self.assertTrue(
             {
-                "pestka-old", "pestka-next", "pestka-vm", "pestka-wasm-gc",
+                "pestka", "pestka-vm", "pestka-wasm-gc",
                 "pestka-llvm", "official", "lean4lean", "nanoda", "nanoda-arena", "nanoclo",
                 "nanobruijn", "sokonanoda", "mathgraph", "kefir", "con-leche",
-                "tenet", "con-ron", "con-agua",
+                "tenet", "con-ron", "con-agua", "logos",
             }.issubset(names)
         )
         self.assertEqual(
             {kernel.name for kernel in config.selected(None)},
-            {"pestka-old", "pestka-next"},
+            {"pestka"},
         )
         self.assertEqual(config.selected(["kefir"])[0].name, "kefir")
 

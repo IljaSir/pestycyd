@@ -10,7 +10,7 @@ Pestycyd runs `lean4export` NDJSON inputs through independent Lean kernel
 implementations, creates structure-aware mutations, records reproducible
 findings, grows an instrumentation-guided corpus, and minimizes cases. It is
 checker-neutral: Pestka, the official kernel, Lean4Lean, Nanoda, Sokonanoda,
-Kefir, MathGraph, Tenet and the `con-*` checkers are ordinary configured
+Kefir, MathGraph, Tenet, logos-kernel and the `con-*` checkers are ordinary configured
 targets.
 
 The important distinction is explicit throughout the tool:
@@ -61,7 +61,7 @@ Copy `pestycyd.example.toml` and use argv arrays: commands never pass through
 a shell. Paths and working directories are relative to the configuration
 file. `{file}` must occur in either the command or an environment value. The
 example contains every checker used during the original Pestka audit; only the
-two native Pestka cores are enabled by default. A disabled target can still be
+native Pestka core is enabled by default. A disabled target can still be
 selected explicitly with `--kernel NAME`.
 
 ```toml
@@ -72,7 +72,7 @@ timeout = 20.0
 state = ".pestycyd"
 
 [kernels.pestka]
-command = ["../.build/target/release/main", "{file}", "1", "old"]
+command = ["../.build/target/release/main", "{file}", "1"]
 verdict = "required"
 
 [kernels.kefir]
@@ -105,7 +105,7 @@ IDs directly:
 
 ```toml
 [kernels.pestka-instrumented]
-command = ["../pestka-cov", "{file}", "1", "old"]
+command = ["../pestka-cov", "{file}", "1"]
 verdict = "required"
 env = { PESTYCYD_TRACE = "{run_dir}/trace" }
 
@@ -145,7 +145,7 @@ Point `LLVM_PROFILE_FILE` at the run directory and use the included converter:
 
 ```toml
 [kernels.pestka-llvm]
-command = ["../.build-pestycyd/target/release/main", "{file}", "1", "old"]
+command = ["../.build-pestycyd/target/release/main", "{file}", "1"]
 verdict = "required"
 env = { LLVM_PROFILE_FILE = "{run_dir}/pestycyd-%p-%m.profraw" }
 

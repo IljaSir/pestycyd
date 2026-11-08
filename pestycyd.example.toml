@@ -4,7 +4,8 @@ version = 1
 #   pestycyd.toml
 #   adapters/                  (from this repository)
 #   kernels/official/kernel
-#   kernels/{nanoda,nanoclo,nanobruijn,sokonanoda,mathgraph,kefir}/...
+#   kernels/{nanoda,nanoclo,nanobruijn,sokonanoda,mathgraph,kefir,logos}/...
+# tools/build_kernels.sh builds the Arena checkers from upstream HEAD.
 # Commands already available on PATH need no entry under kernels/.
 
 [defaults]
@@ -19,29 +20,25 @@ state = ".pestycyd"
 [hunt]
 lenient-groups = [["con-leche", "con-ron"]]
 
-# Pestka: native cores, Aver VM, WebAssembly GC, and LLVM coverage.
-[kernels.pestka-old]
-command = ["../.build/target/release/main", "{file}", "1", "old"]
-verdict = "required"
-
-[kernels.pestka-next]
-command = ["../.build/target/release/main", "{file}", "1", "next"]
+# Pestka: native core, Aver VM, WebAssembly GC, and LLVM coverage.
+[kernels.pestka]
+command = ["../.build/target/release/main", "{file}", "1"]
 verdict = "required"
 
 [kernels.pestka-vm]
-command = ["aver", "run", "../main.av", "--module-root", "..", "--", "{file}", "1", "old"]
+command = ["aver", "run", "../main.av", "--module-root", "..", "--", "{file}", "1"]
 verdict = "required"
 enabled = false
 timeout = 60.0
 
 [kernels.pestka-wasm-gc]
-command = ["aver", "run", "../main.av", "--module-root", "..", "--wasm-gc", "--", "{file}", "1", "old"]
+command = ["aver", "run", "../main.av", "--module-root", "..", "--wasm-gc", "--", "{file}", "1"]
 verdict = "required"
 enabled = false # requires an Aver build with --features wasm
 timeout = 60.0
 
 [kernels.pestka-llvm]
-command = ["../.build-pestycyd/target/release/main", "{file}", "1", "old"]
+command = ["../.build-pestycyd/target/release/main", "{file}", "1"]
 verdict = "required"
 enabled = false # build with: adapters/pestka/build-coverage ..
 env = { LLVM_PROFILE_FILE = "{run_dir}/pestycyd-%p-%m.profraw" }
@@ -136,3 +133,14 @@ command = ["docker", "exec", "pestycyd-con-agua", "checker", "{file}"]
 verdict = "none"
 enabled = false
 
+# logos-kernel (LOGOS, Rust): value engine as the Arena runs it.
+# Arena protocol: 0 accept, 1 reject, 2 decline; reasons on stderr.
+[kernels.logos]
+command = ["kernels/logos/logos_kernel", "--check", "sem", "{file}"]
+verdict = "none"
+enabled = false
+
+[kernels.logos.exit_codes]
+accept = 0
+reject = 1
+decline = 2

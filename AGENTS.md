@@ -12,21 +12,31 @@
 `pestycyd.toml` (untracked, machine-local; `pestycyd.example.toml` is the
 committed template):
 
-- `pestka-old`, `pestka-next` — `../pestka/.build/target/release/main` with
-  `old`/`next` core argument. Verdict `required`.
-- `nanoda`, `lean4lean`, `con-leche`, `con-ron` — binaries shipped inside the
-  elan toolchain `~/.elan/toolchains/leanprover--lean4---v4.35.0/bin/`.
-  nanoda goes through `adapters/nanoda/run` (JSON config + stdin).
+- `pestka` — `../pestka/.build/target/release/main FILE 1` (single core;
+  the `old`/`next` split is gone). Verdict `required`. Rebuild with
+  `AVER=<aver main> ../pestka/bin/build`.
+- `official`, `paranoid`, `lean4lean` — elan toolchain
+  `~/.elan/toolchains/leanprover--lean4---v4.35.0/bin/`.
+- Every other external checker (nanoda family, sokonanoda, kefir, tenet,
+  con-leche, con-ron, nano-lean, logos) plus aver are upstream-HEAD builds
+  from `tools/build_kernels.sh` in `~/.local/share/pestycyd/kernels/`
+  (revisions in `REVS` there). `/private/tmp` gets wiped — never keep
+  binaries there. `pestycyd.toml`'s `nanoda` is nanoda_lib master; in
+  `.pestycyd/all-checkers.toml` `nanoda` is nanobruijn (upstream HEAD 7a04996
+  still accepts the `nanoda-proj-rec-rule*` and `nanoda-forged-quot-ind-false`
+  regressions) and `nanoda-master` is nanoda_lib master. Nanoda-family panics (`tc.rs` def_eq assertions) are
+  their way of rejecting: `crash` there is not a robustness finding.
+- `logos` (logos-kernel, Arena) — `logos_kernel --check sem FILE`, Arena
+  exit protocol 0/1/2; reasons on stderr.
 - `con-*` exit codes: 0 accept, 1 reject, 3 malformed input → mapped to
   `decline` in config (they never reached semantic checking).
-- `pestka-vm` runs via pinned aver `/private/tmp/aver-pinned/target/release/aver`
-  (0.31.0-dev; installed 0.24.1 can't parse pestka's sources). It interprets
-  `../pestka/main.av` — a genuinely independent implementation, but slow
-  (~seconds per input): keep it out of broad hunts, use it on matrices of
-  already-interesting candidates. `pestka/aver.toml` needed its obsolete
-  `[rust].panic` key removed for aver 0.31.
+- `pestka-vm` runs `../pestka/main.av` through aver main
+  (`~/.local/share/pestycyd/kernels/aver-src`) — a genuinely independent
+  implementation, but slow (~seconds per input): keep it out of broad hunts,
+  use it on matrices of already-interesting candidates.
 - `pestka-llvm` is the coverage-instrumented pestka build
-  (`../pestka/.build-pestycyd/`) feeding `pestycyd-llvm-feedback`.
+  (`../pestka/.build-pestycyd/`, `AVER=... PESTYCYD_REUSE_GENERATED=1
+  adapters/pestka/build-coverage ../pestka`) feeding `pestycyd-llvm-feedback`.
 - Older toolchains (4.32.0, 4.34.1) under `~/.elan/toolchains/` provide
   older copies of the same checkers for version-differential runs.
 
@@ -35,8 +45,6 @@ committed template):
 are ~300 MB; `prelude` files export small but then almost nothing is
 available (no `=`, no `CoeFun`) — nontrivial to hand-write.
 
-`/private/tmp` keeps ~800 ndjson artifacts from earlier hunts — a mining
-pool for corpus seeds and known-bad cases.
 
 ## Hunting lessons
 
