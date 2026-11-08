@@ -160,6 +160,24 @@ available (no `=`, no `CoeFun`) — nontrivial to hand-write.
   (`export.rs` `IdMap::insert`) — the `parser-strictness` campaign. Unsafe or
   partial definitions are checked against axiom placeholders, so a value that
   needs delta of itself or a sibling is refused (official accepts).
+- logos-kernel does not validate quotient initialisation: it reserves no
+  quotient names and `add_quot(Lift)` checks only that the `Quot` type exists
+  (`dag/check.rs`), not that `Quot.mk` exists with `Kind::Quot(Ctor)`.  An
+  ordinary axiom may therefore occupy the name `Quot.mk`, and both reducers
+  (`dag/tc.rs` quot reduction, `dag/sem/whnf.rs::quot_reduce_rec`) fire
+  `Quot.lift`/`Quot.ind` on any 3-argument application of that *name*.  This
+  is a real soundness hole at the malformed-export boundary (not under a
+  trusted Init, where the genuine `Quot.mk` already holds the name):
+  `corpus/regressions/logos-quot-mk-kind-confusion-false.ndjson` adds only
+  the semantically consistent axiom
+  `Quot.mk {dummy} (r : Decidable True → Decidable True → Prop) : Decidable False → Quot r`
+  (modelled by `fun _ => Quot.mk r (isTrue ⟨⟩)`), lifts the identity over
+  `Quot.mk (isFalse id)`, and gets `tag bad ≡ false` for `bad : Decidable True`,
+  hence `False` via `Bool.noConfusion`.  Dropping the `Quot.ind` record
+  (no `quot_init`) makes logos reject `finalContradiction`, so acceptance
+  depends on the bad reduction.  Expected verdict: reject (in the local
+  matrix logos alone accepts; Arena's nanobruijn and tenet reportedly accept too).
+  Reported as logicaffeine #39, Arena test PR #342.
 - `findings` prints a `campaign × status-vector` signature rollup — use it
   to triage large stores before reading individual cases.
 - `src/pestycyd/triage.toml` is the machine-readable form of the lessons
