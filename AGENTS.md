@@ -148,6 +148,18 @@ available (no `=`, no `CoeFun`) — nontrivial to hand-write.
   `recs[].all` order. Pestka validates all of them (stricter than reference,
   ~74 officially-valid rejections); lean4lean/con-* derive all of them;
   nanoda derives `all`-as-set and misses the `recs[].all` order check.
+- logos-kernel (`--check sem`) rejects structures whose sort is *maybe*
+  Prop (`Sort u`, `imax`, `max u v`): no major-premise eta (`sem/whnf.rs:553`,
+  `is_never_zero`) and no projections (`sem/types.rs:266`); lean4lean, nanoda
+  and con-ron share it (`tools/eta_gen/README.md`). It also accepts `rec` on a
+  variable of a large-eliminating Prop structure (as do Pestka, kefir, nanoclo,
+  sokonanoda) and semantically equal levels official misses (full `≤`
+  decision procedure, like nano-lean). Its parser is lenient: duplicate keys
+  (first wins), leading zeros, and an expression id first bound beyond
+  `2*len+1024` (sparse map) can be re-bound once the dense table catches up
+  (`export.rs` `IdMap::insert`) — the `parser-strictness` campaign. Unsafe or
+  partial definitions are checked against axiom placeholders, so a value that
+  needs delta of itself or a sibling is refused (official accepts).
 - `findings` prints a `campaign × status-vector` signature rollup — use it
   to triage large stores before reading individual cases.
 - `src/pestycyd/triage.toml` is the machine-readable form of the lessons

@@ -150,10 +150,10 @@ reference = "Invalid recursor"
 [[rule]]
 id = "omitted-recursor-strictness"
 why = """With a recursor left out of the block the reference derives it and
-accepts; con-*, the nanoda family (coverage check from nanoda PR #65), tenet
-kefir and nano-lean require every recursor to be serialized. Stricter than
-reference."""
-kernels = ["con-*", "nanoda*", "nanoclo*", "nanobruijn*", "tenet*", "kefir*", "nano-lean*"]
+accepts; con-*, the nanoda family (coverage check from nanoda PR #65), tenet,
+kefir, nano-lean and logos require every recursor to be serialized. Stricter
+than reference."""
+kernels = ["con-*", "nanoda*", "nanoclo*", "nanobruijn*", "tenet*", "kefir*", "nano-lean*", "logos*"]
 status = ["reject", "crash", "decline"]
 expected = ["accept"]
 sites = ["inductive.recs"]
@@ -162,9 +162,9 @@ sites = ["inductive.recs"]
 id = "official-rederives-inductive-metadata"
 why = """The reference kernel re-derives types[].all, numNested, numIndices,
 numParams, isRec and isReflexive and accepts wrong serialized values; pestka,
-the nanoda family, tenet, kefir and nano-lean validate them (stricter than
-reference), nanoda additionally refuses values beyond u16 at parse time."""
-kernels = ["pestka*", "nanoda*", "nanoclo*", "nanobruijn*", "tenet*", "kefir*", "nano-lean*"]
+the nanoda family, tenet, kefir, nano-lean and logos validate them (stricter
+than reference), nanoda additionally refuses values beyond u16 at parse time."""
+kernels = ["pestka*", "nanoda*", "nanoclo*", "nanobruijn*", "tenet*", "kefir*", "nano-lean*", "logos*"]
 status = ["reject", "crash"]
 expected = ["accept"]
 sites = [
