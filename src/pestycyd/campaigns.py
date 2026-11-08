@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from typing import Callable, Iterable
 
 from .ndjson import Document, Edit, LineEdit, Mutation, Rewrite, walk_objects
+from .parser_strictness import parser_strictness
 from .rewrite import TRUSTED_PRELUDE, _declared, _name_strings, prelude_lines
 from .transforms import (
     NONZERO_IMPOSTORS,
@@ -2173,6 +2174,13 @@ CAMPAIGNS: dict[str, Campaign] = {
         "Insert a scope-compatible duplicate expression ID before a declaration consumes it.",
         ("intern-table uniqueness", "parser/kernel boundary", "expression identity"),
         intern_table_shadowing,
+    ),
+    "parser-strictness": Campaign(
+        "parser-strictness", "differential",
+        "Spell records the way only a lenient reader accepts: duplicate keys, 012/12.0/1.2e1, "
+        "ids re-bound across a dense/sparse table boundary; plus valid JSON a reader must accept.",
+        ("JSON strictness", "intern-table uniqueness", "parser/kernel boundary"),
+        parser_strictness,
     ),
     "field-deletion": Campaign(
         "field-deletion", "differential",

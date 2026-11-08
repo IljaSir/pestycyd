@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator, Literal
@@ -94,6 +95,75 @@ class Mutation:
         }
 
 
+def _dump(line: dict[str, object]) -> str:
+    return json.dumps(line, separators=(",", ":"), ensure_ascii=False)
+
+
+class RawLine(dict):  # type: ignore[type-arg]
+    """A record whose bytes are not the canonical JSON of its contents.
+
+    Parser-level campaigns write text a strict JSON reader refuses or reads
+    differently (duplicate keys, leading zeros, ``1.0`` for ``1``).  The
+    dictionary is the intended reading, which the rest of Pestycyd works on;
+    ``text`` is emitted verbatim as long as nothing edited the dictionary
+    since — an edited record falls back to canonical JSON.
+    """
+
+    def __init__(self, value: dict[str, object], text: str) -> None:
+        super().__init__(value)
+        self.text = text
+        self.snapshot = _dump(value)
+
+    def render(self) -> str:
+        return self.text if _dump(self) == self.snapshot else _dump(self)
+
+
+def _first_wins(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    value: dict[str, object] = {}
+    for key, item in pairs:
+        value.setdefault(key, item)
+    return value
+
+
+_LEADING_ZERO = re.compile(r'(?<=[:\[,])(-?)0+(\d)')
+
+
+def parse_line(raw: str) -> dict[str, object]:
+    """Parse one record, keeping non-canonical text as a :class:`RawLine`."""
+    lenient = False
+
+    def hook(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        nonlocal lenient
+        if len({key for key, _ in pairs}) != len(pairs):
+            lenient = True
+        return _first_wins(pairs)
+
+    def number(text: str) -> object:
+        # ``12.0`` / ``1.2e1`` spell an integer table reference.
+        nonlocal lenient
+        value = float(text)
+        if value.is_integer():
+            lenient = True
+            return int(value)
+        return value
+
+    def decode(text: str) -> object:
+        return json.loads(text, object_pairs_hook=hook, parse_float=number)
+
+    try:
+        value = decode(raw)
+    except json.JSONDecodeError:
+        # Leading zeros are the one non-JSON spelling parser campaigns emit.
+        value = decode(_LEADING_ZERO.sub(r"\1\2", raw))
+        lenient = True
+    if not isinstance(value, dict):
+        raise ValueError("line is not a JSON object")
+    text = raw.strip()
+    # Keep the exact bytes of any record that is not canonical JSON, so a
+    # stored case re-runs byte for byte.
+    return RawLine(value, text) if lenient or _dump(value) != text else value
+
+
 @dataclass(frozen=True)
 class Document:
     lines: tuple[dict[str, object], ...]
@@ -104,15 +174,15 @@ class Document:
         for number, raw in enumerate(path.read_text().splitlines(), 1):
             if not raw.strip():
                 continue
-            value = json.loads(raw)
-            if not isinstance(value, dict):
-                raise ValueError(f"{path}:{number}: line is not a JSON object")
-            values.append(value)
+            try:
+                values.append(parse_line(raw))
+            except ValueError as error:
+                raise ValueError(f"{path}:{number}: {error}") from error
         return cls(tuple(values))
 
     def render(self) -> str:
         return "".join(
-            json.dumps(line, separators=(",", ":"), ensure_ascii=False) + "\n"
+            (line.render() if isinstance(line, RawLine) else _dump(line)) + "\n"
             for line in self.lines
         )
 
@@ -222,7 +292,8 @@ class Document:
 
 # Campaigns whose mutations are meant to repeat a record or a declaration.
 DUPLICATING_CAMPAIGNS = frozenset(
-    {"intern-table-shadowing", "expression-unsharing", "declaration-replay", "declaration-shadow-copy"}
+    {"intern-table-shadowing", "expression-unsharing", "declaration-replay", "declaration-shadow-copy",
+     "parser-strictness"}
 )
 
 

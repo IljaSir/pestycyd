@@ -1395,6 +1395,11 @@ def apply_rewrite(document: Document, rewrite: Rewrite) -> Document:
             document, str(op), tuple(int(str(a)) for a in args), expected))  # type: ignore[union-attr]
     if kind == "append-prop-impostor":
         return _appended(document, append_prop_impostor(document, str(rewrite.params[0])))
+    if kind == "sparse-rebind":
+        from .parser_strictness import apply_sparse_rebind
+
+        target, rebound, source, consumer = (int(str(value)) for value in rewrite.params)
+        return apply_sparse_rebind(document, target, rebound, source, consumer)
     lines = [copy.deepcopy(line) for line in document.lines]
     if kind == "wrap-beta":
         return _shared(wrap_beta(Document(tuple(lines)), rewrite.line, tuple(rewrite.path)))
