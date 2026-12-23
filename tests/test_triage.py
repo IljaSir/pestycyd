@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pestycyd.triage import load_rules, load_triage, mutation_sites, triage
+from pestycyd.triage import load_rules, load_triage, mutation_sites, triage, triage_metadata
 
 RULES = """
 [[rule]]
@@ -115,6 +115,47 @@ class TriageTests(unittest.TestCase):
         )
         direct = {"line": 4, "path": ["inductive", "recs", 0, "rules", 0], "field": "rhs"}
         self.assertEqual(mutation_sites(lines, direct), frozenset({"inductive.recs.rules.rhs"}))
+
+    def test_recursor_omitted_by_an_ancestor_is_known(self) -> None:
+        # recs-0-omit, then an expression edit the reference never sees
+        # because it derives the recursor itself (the first site is gone).
+        results = {
+            "official": result("accept"),
+            "con-leche": result("reject", "carries no recursor records"),
+            "con-ron": result("reject", "carries no recursor records"),
+        }
+        metadata = {
+            "mutation": {"campaign": "expression-structure", "label": "app-fn", "oracle": "differential"},
+            "lineage": [
+                {"campaign": "inductive-structure", "label": "recs-0-omit"},
+                {"campaign": "expression-structure", "label": "app-fn"},
+            ],
+            "sites": ["unreachable"],
+            "results": results,
+        }
+        verdict = triage_metadata(load_triage(), metadata)
+        assert verdict is not None
+        self.assertTrue(verdict.known)
+        self.assertEqual(verdict.rule_ids, ("omitted-recursor-strictness-inherited",))
+
+    def test_ancestor_rule_needs_a_matching_ancestor(self) -> None:
+        results = {"official": result("accept"), "con-leche": result("reject")}
+        for ancestry in ((), ("expression-structure/app-fn",), ("inductive-structure/ctors-0-omit",)):
+            verdict = triage(
+                load_triage(), "expression-structure", "app-fn", "differential",
+                results, frozenset({"unreachable"}), ancestry,
+            )
+            self.assertFalse(verdict.known, ancestry)
+        # The last mutation itself is not its own ancestor.
+        metadata = {
+            "mutation": {"campaign": "inductive-structure", "label": "recs-0-omit", "oracle": "differential"},
+            "lineage": [{"campaign": "inductive-structure", "label": "recs-0-omit"}],
+            "sites": ["def.value"],
+            "results": results,
+        }
+        verdict = triage_metadata(load_triage(), metadata)
+        assert verdict is not None
+        self.assertFalse(verdict.known)
 
     def test_builtin_rules_load(self) -> None:
         ids = [rule.id for rule in load_triage()]
