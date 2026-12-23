@@ -27,7 +27,7 @@ from .outcomes import Outcome
 from .rewrite import canonical_false_theorem, canonicalize, prelude_lines, renumber
 from .runner import run_matrix, run_probe
 from .store import FindingStore, atomic_text
-from .triage import load_triage, mutation_sites, triage, triage_metadata
+from .triage import lineage_ancestry, load_triage, mutation_sites, triage, triage_metadata
 
 
 def matrix_json(results: dict[str, Outcome]) -> dict[str, object]:
@@ -623,6 +623,7 @@ def run_hunt(
                     mutation.oracle,
                     metadata["results"],  # type: ignore[arg-type]
                     sites,
+                    lineage_ancestry(history),
                 )
                 metadata["sites"] = sorted(sites)
                 metadata["triage"] = verdict.json()

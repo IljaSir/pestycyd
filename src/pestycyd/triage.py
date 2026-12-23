@@ -17,6 +17,7 @@ case that is new.  ``triage.toml`` records those classes as rules:
     output = "regex searched in the output"     # optional
     sites = ["inductive.recs*"]                 # optional, fnmatch
     reference = "Invalid recursor"              # optional, regex on official's output
+    ancestors = ["inductive-structure/recs-*-omit"]  # optional, fnmatch
 
 ``sites`` names where the mutation lands: the declaration field it edits
 (``inductive.recs.rules.rhs``), or for an edited table record every
@@ -25,6 +26,10 @@ none does).  A rule with ``sites`` applies only when all of them match,
 which tells "only a recursor rule changed" from "a definition changed".
 ``reference`` matches the reference checker's own reason, for classes
 defined by *why* the input is wrong rather than where it was edited.
+``ancestors`` matches ``campaign/label`` of the earlier mutations in the
+finding's lineage: the rule applies only when at least one of them
+matches.  It covers classes caused by a parent's mutation that the last
+mutation does not touch, such as a recursor omitted two steps back.
 
 Each finding gets an expected verdict (the oracle's, else official's,
 else the plurality's).  A kernel *deviates* when its status differs; a
@@ -68,6 +73,7 @@ class Rule:
     output: re.Pattern[str] | None = None
     sites: tuple[str, ...] = ()
     reference: re.Pattern[str] | None = None
+    ancestors: tuple[str, ...] = ()
 
     def explains(self, kernel: str, status: str, output: str, case: "Case") -> bool:
         return (
@@ -79,6 +85,7 @@ class Rule:
             and (self.output is None or self.output.search(output) is not None)
             and (not self.sites or bool(case.sites) and all(_any_match(s, self.sites) for s in case.sites))
             and (self.reference is None or self.reference.search(case.reference) is not None)
+            and (not self.ancestors or any(_any_match(step, self.ancestors) for step in case.ancestry))
         )
 
 
@@ -95,6 +102,7 @@ class Case:
     expected: str
     sites: frozenset[str] = frozenset()
     reference: str = ""
+    ancestry: tuple[str, ...] = ()  # campaign/label of each earlier mutation
 
 
 @dataclass(frozen=True)
@@ -147,7 +155,8 @@ def load_rules(path: Path) -> tuple[Rule, ...]:
         seen.add(rule_id)
         where = f"{path}: rule {rule_id}"
         unknown = set(table).difference(
-            {"id", "why", "kernels", "status", "expected", "campaigns", "labels", "output", "sites", "reference"}
+            {"id", "why", "kernels", "status", "expected", "campaigns", "labels", "output", "sites", "reference",
+             "ancestors"}
         )
         if unknown:
             raise ValueError(f"{where}: unknown keys {', '.join(sorted(unknown))}")
@@ -167,6 +176,7 @@ def load_rules(path: Path) -> tuple[Rule, ...]:
                 output=re.compile(output, re.MULTILINE) if output is not None else None,
                 sites=_strings(table.get("sites"), f"{where}.sites"),
                 reference=re.compile(reference, re.MULTILINE) if reference is not None else None,
+                ancestors=_strings(table.get("ancestors"), f"{where}.ancestors"),
             )
         )
     return tuple(rules)
@@ -195,17 +205,20 @@ def triage(
     oracle: str | None,
     results: Mapping[str, Mapping[str, object]],
     sites: frozenset[str] = frozenset(),
+    ancestry: Sequence[str] = (),
 ) -> Triage:
     """Explain each kernel whose status deviates from the expected verdict."""
     statuses = {name: str(result.get("status")) for name, result in results.items()}
     expected = expected_status(oracle, statuses)
     reference = results.get(REFERENCE_KERNEL, {})
-    case = Case(campaign, label, expected, sites, str(reference.get("output") or ""))
+    case = Case(campaign, label, expected, sites, str(reference.get("output") or ""), tuple(ancestry))
     trusted = statuses.get(REFERENCE_KERNEL)
     if oracle not in {"guaranteed-accept", "guaranteed-reject"} and trusted == expected:
         # The reference has known bugs too: a rule that names the opposite
         # verdict as expected and explains the reference overturns it.
-        other = Case(campaign, label, "reject" if trusted == "accept" else "accept", sites, case.reference)
+        other = Case(
+            campaign, label, "reject" if trusted == "accept" else "accept", sites, case.reference, case.ancestry
+        )
         output = str(reference.get("output") or "")
         if any(rule.expected and rule.explains(REFERENCE_KERNEL, trusted, output, other) for rule in rules):
             expected, case = other.expected, other
@@ -304,4 +317,14 @@ def triage_metadata(
         mutation.get("oracle") if isinstance(mutation.get("oracle"), str) else None,
         {name: value for name, value in results.items() if isinstance(value, dict)},
         sites,
+        lineage_ancestry(metadata.get("lineage")),
+    )
+
+
+def lineage_ancestry(lineage: object) -> tuple[str, ...]:
+    """``campaign/label`` of each mutation before the last in a stored lineage."""
+    if not isinstance(lineage, (list, tuple)):
+        return ()
+    return tuple(
+        f"{step.get('campaign')}/{step.get('label')}" for step in lineage[:-1] if isinstance(step, dict)
     )

@@ -159,6 +159,19 @@ expected = ["accept"]
 sites = ["inductive.recs"]
 
 [[rule]]
+id = "omitted-recursor-strictness-inherited"
+why = """As omitted-recursor-strictness, for a descendant: an earlier mutation
+in the lineage left the recursor out, and a later one edited something
+else (often an expression only that recursor used, which the reference
+then never sees). Same kernels, same reason. A real bug introduced by the
+later mutation would be masked here too, as it is by the con-* rejection
+itself; re-check such findings with the recursors restored if in doubt."""
+kernels = ["con-*", "nanoda*", "nanoclo*", "nanobruijn*", "tenet*", "kefir*", "nano-lean*", "logos*"]
+status = ["reject", "crash", "decline"]
+expected = ["accept"]
+ancestors = ["inductive-structure/recs-*-omit"]
+
+[[rule]]
 id = "official-rederives-inductive-metadata"
 why = """The reference kernel re-derives types[].all, numNested, numIndices,
 numParams, isRec and isReflexive and accepts wrong serialized values; pestka,
