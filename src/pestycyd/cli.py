@@ -337,6 +337,7 @@ class HuntSummary:
     feedback_features: int
     budget_exhausted: bool
     no_seeds: bool = False
+    skipped_mutations: int = 0
 
     @property
     def novel_findings(self) -> int:
@@ -520,6 +521,7 @@ def run_hunt(
     corpus = 0
     attempts = 0
     budget_exhausted = False
+    skipped_mutations = 0
     # A validity-preserving transform proves the child correct only when
     # the parent was correct.  Seed policies other than "accepted" admit
     # inputs some kernel already rejects, so the guaranteed-accept oracle
@@ -551,7 +553,15 @@ def run_hunt(
             else:
                 oracle = _compose_lineage_oracle(parent_oracle, original.oracle)
             mutation = original if oracle == original.oracle else dataclasses.replace(original, oracle=oracle)
-            child = document.mutated(mutation)
+            try:
+                child = document.mutated(mutation)
+            except ValueError as failure:
+                # A mutation that cannot be applied to this parent (for example
+                # "document cannot be renumbered: dangling expression reference")
+                # is skipped; it must not end the whole hunt.
+                skipped_mutations += 1
+                say(f"skipped {mutation.campaign}/{mutation.label}: {failure}")
+                continue
             child_protected = protected_lines(child)
             content = child.render()
             content_digest = hashlib.sha256(content.encode()).hexdigest()
@@ -694,6 +704,7 @@ def run_hunt(
         coverage_inputs=corpus,
         feedback_features=len(seen_feedback),
         budget_exhausted=budget_exhausted,
+        skipped_mutations=skipped_mutations,
     )
 
 
@@ -724,6 +735,7 @@ def hunt(config: Config, kernels: tuple[KernelSpec, ...], args: argparse.Namespa
         f"({summary.untriaged} untriaged), "
         f"{summary.novel_findings} novel findings, {summary.coverage_inputs} coverage inputs, "
         f"{summary.feedback_features} feedback features"
+        + (f", {summary.skipped_mutations} mutations skipped" if summary.skipped_mutations else "")
     )
     if summary.no_seeds:
         return 2
