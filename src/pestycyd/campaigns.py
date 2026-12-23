@@ -1828,6 +1828,10 @@ def single_fault(document: Document) -> Iterable[Mutation]:
 
 
 # The Nat operations the kernel computes natively, with Python's meaning.
+# Nat.pred is not native but reduces by a single unfolding.  Nat.log2 is
+# left out: no kernel computes it natively, and its definition by
+# well-founded recursion does not reduce in practice, so every checker
+# rejects even a true equation such as Nat.log2 64 = 6.
 LITERAL_OPS: dict[str, Callable[..., int | bool]] = {
     "Nat.add": lambda a, b: a + b,
     "Nat.sub": lambda a, b: max(a - b, 0),
@@ -1843,7 +1847,6 @@ LITERAL_OPS: dict[str, Callable[..., int | bool]] = {
     "Nat.shiftLeft": lambda a, b: a << b,
     "Nat.shiftRight": lambda a, b: a >> b,
     "Nat.pow": lambda a, b: a**b,
-    "Nat.log2": lambda a: a.bit_length() - 1 if a else 0,
     "Nat.pred": lambda a: max(a - 1, 0),
 }
 # Word, sign and limb boundaries of the implementations under test.
