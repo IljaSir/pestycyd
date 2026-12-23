@@ -272,7 +272,42 @@ class HuntTests(unittest.TestCase):
             summary = run_hunt(config, (kernel,), params, root / "state", None)
 
         self.assertTrue(summary.budget_exhausted)
+        self.assertEqual(summary.stop_reason, "budget")
         self.assertLess(summary.attempts, 100)
+
+    def test_stop_reason_tells_iterations_from_an_empty_queue(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            seed = root / "seed.ndjson"
+            seed.write_text('{"idx":2}\n')
+            kernel = KernelSpec(
+                name="target",
+                command=(sys.executable, "-c", "print('accepted')", "{file}"),
+                cwd=root,
+                timeout=30.0,
+                verdict="required",
+            )
+            config = Config(path=root / "pestycyd.toml", state=root / "state", kernels=(kernel,))
+
+            def summary(iterations: int, state: str):
+                params = HuntParams(
+                    paths=[str(seed)],
+                    campaigns=["metadata-boundaries"],
+                    iterations=iterations,
+                    seed=7,
+                    seed_policy="accepted",
+                    max_depth=1,
+                    max_children=32,
+                )
+                return run_hunt(config, (kernel,), params, root / state, None)
+
+            limited = summary(1, "limited")
+            exhausted = summary(10_000, "exhausted")
+
+        self.assertEqual(limited.attempts, 1)
+        self.assertEqual(limited.stop_reason, "iterations")
+        self.assertLess(exhausted.attempts, 10_000)
+        self.assertEqual(exhausted.stop_reason, "queue-empty")
 
     def test_unappliable_mutation_is_skipped_not_fatal(self) -> None:
         # A mutation that cannot be applied (here: the first one raises the

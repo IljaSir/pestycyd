@@ -222,6 +222,7 @@ def run_bench(config: Config, args) -> int:
             "attempts": summary.attempts,
             "seconds": round(summary.seconds, 3),
             "budget_exhausted": summary.budget_exhausted,
+            "stop_reason": summary.stop_reason,
             "first_finding": None
             if first is None
             else {

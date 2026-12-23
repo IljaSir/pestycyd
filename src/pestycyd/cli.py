@@ -338,6 +338,9 @@ class HuntSummary:
     budget_exhausted: bool
     no_seeds: bool = False
     skipped_mutations: int = 0
+    # Why the hunt ended: "budget" (time), "iterations" (--iterations reached),
+    # "queue-empty" (every queued mutation was tried) or "no-seeds".
+    stop_reason: str = ""
 
     @property
     def novel_findings(self) -> int:
@@ -509,7 +512,14 @@ def run_hunt(
     if not frontier:
         say("no accepted seed has mutations for the selected campaigns")
         return HuntSummary(
-            0, time.perf_counter() - started, [], 0, len(seen_feedback), False, no_seeds=True
+            0,
+            time.perf_counter() - started,
+            [],
+            0,
+            len(seen_feedback),
+            False,
+            no_seeds=True,
+            stop_reason="no-seeds",
         )
     queue = deque(frontier)
     tolerated_statuses = {
@@ -698,6 +708,14 @@ def run_hunt(
                         queue.extend(entries)
             elif params.verbose:
                 say(f"ok {attempts} {mutation.label}: {statuses(results)}")
+    # An empty queue is reported even if the iteration limit was reached at the
+    # same time: it means more iterations would not have helped.
+    if budget_exhausted:
+        stop_reason = "budget"
+    elif not queue:
+        stop_reason = "queue-empty"
+    else:
+        stop_reason = "iterations"
     return HuntSummary(
         attempts=attempts,
         seconds=time.perf_counter() - started,
@@ -706,6 +724,7 @@ def run_hunt(
         feedback_features=len(seen_feedback),
         budget_exhausted=budget_exhausted,
         skipped_mutations=skipped_mutations,
+        stop_reason=stop_reason,
     )
 
 
@@ -737,6 +756,7 @@ def hunt(config: Config, kernels: tuple[KernelSpec, ...], args: argparse.Namespa
         f"{summary.novel_findings} novel findings, {summary.coverage_inputs} coverage inputs, "
         f"{summary.feedback_features} feedback features"
         + (f", {summary.skipped_mutations} mutations skipped" if summary.skipped_mutations else "")
+        + f"; stopped: {summary.stop_reason}"
     )
     if summary.no_seeds:
         return 2
