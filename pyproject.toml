@@ -8,6 +8,7 @@ version = "0.1.0"
 description = "Pest control for Lean kernels"
 readme = "README.md"
 requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
 dependencies = []
 
 [project.scripts]

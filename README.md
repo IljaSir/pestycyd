@@ -520,3 +520,6 @@ campaigns naturally deduplicate.
 uv run --locked python -m unittest discover -s tests -v
 ```
 
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE). The patch in `adapters/` is under the licence of the program it changes.
