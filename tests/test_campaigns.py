@@ -193,6 +193,34 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(changed.lines[0]["inductive"]["types"][0]["ctors"], [3, 2])
         self.assertEqual(mutation.target, "constructor membership and ordering")
 
+    def test_format_3_2_inductive_flags_are_deleted_and_flipped(self) -> None:
+        flags = {"isImpredicative": False, "isK": False, "hasProjections": True,
+                 "hasEta": True, "hasLargeElim": True}
+        document = Document(
+            (
+                {
+                    "inductive": {
+                        "types": [{"name": 1, "levelParams": [], "type": 0, "numParams": 0,
+                                   "numIndices": 0, "numNested": 0, "ctors": [2], "isRec": False,
+                                   "isUnsafe": False, **flags}],
+                        "ctors": [],
+                        "recs": [],
+                    }
+                },
+            )
+        )
+        deletions = {m.label for m in CAMPAIGNS["field-deletion"].generate(document)}
+        flips = {m.label: m for m in CAMPAIGNS["inductive-structure"].generate(document)}
+        for flag, value in flags.items():
+            self.assertIn(f"delete-types-0-{flag}", deletions)
+            flip = flips[f"types-0-{flag}-flip"]
+            changed = document.mutated(flip)
+            self.assertIs(changed.lines[0]["inductive"]["types"][0][flag], not value)
+        # A 3.1.0 block without the flags gets no such mutations.
+        del document.lines[0]["inductive"]["types"][0]["hasEta"]
+        self.assertNotIn("types-0-hasEta-flip",
+                         {m.label for m in CAMPAIGNS["inductive-structure"].generate(document)})
+
     def test_inductive_structure_omits_recursor_entry_atomically(self) -> None:
         document = Document(
             (

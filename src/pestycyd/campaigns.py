@@ -1287,6 +1287,11 @@ def intern_table_shadowing(document: Document) -> Iterable[Mutation]:
                 )
 
 
+# Per-type flags that export format 3.2.0 adds to inductive blocks.  The
+# kernel checks them, so each is worth deleting and flipping like isRec.
+INDUCTIVE_FLAGS_3_2 = ("isImpredicative", "isK", "hasProjections", "hasEta", "hasLargeElim")
+
+
 def field_deletion(document: Document) -> Iterable[Mutation]:
     """Delete mandatory checker-facing fields while preserving the full export."""
     declaration_fields = {
@@ -1299,6 +1304,8 @@ def field_deletion(document: Document) -> Iterable[Mutation]:
         "types": (
             "name", "levelParams", "type", "numParams", "numIndices",
             "numNested", "ctors", "isRec", "isReflexive", "isUnsafe",
+            # export format 3.2.0 (Lean nightlies from December 2026)
+            *INDUCTIVE_FLAGS_3_2,
         ),
         "ctors": (
             "name", "levelParams", "type", "induct", "cidx", "numParams",
@@ -1550,7 +1557,7 @@ def inductive_structure(document: Document) -> Iterable[Mutation]:
                                 "constructor membership and ordering",
                                 line_no,
                             )
-                    for field in ("isRec", "isReflexive"):
+                    for field in ("isRec", "isReflexive", *INDUCTIVE_FLAGS_3_2):
                         value = item.get(field)
                         if isinstance(value, bool):
                             yield Mutation("inductive-structure", f"types-{index}-{field}-flip",
