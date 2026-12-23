@@ -1098,7 +1098,14 @@ def append_literal_equation(document: Document, op: str, args: tuple[int, ...], 
         value = out.add("ie", natVal=str(rhs))
     eq = out.app(out.app(out.add("ie", const={"name": names["Eq"], "us": [one]}), ty), lhs)
     refl = out.app(out.app(out.add("ie", const={"name": names["Eq.refl"], "us": [one]}), ty), lhs)
-    theorem = out.name("pestycydLiteral")
+    # A parent may itself descend from literal-arith and already declare
+    # pestycydLiteral; redeclaring it would turn a guaranteed accept into a
+    # duplicate-declaration rejection.
+    text, suffix = "pestycydLiteral", 0
+    while text in names:
+        suffix += 1
+        text = f"pestycydLiteral{suffix}"
+    theorem = out.name(text)
     lines.append({"thm": {"all": [theorem], "levelParams": [], "name": theorem,
                           "type": out.app(eq, value), "value": refl}})
     return Document(tuple(lines))

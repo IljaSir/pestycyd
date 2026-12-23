@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 
 from pestycyd.campaigns import CAMPAIGNS
 from pestycyd.cli import _compose_lineage_oracle
@@ -631,6 +632,20 @@ class LiteralArithTests(unittest.TestCase):
         self.assertEqual(LITERAL_OPS["Nat.log2"](0), 0)
         self.assertEqual(LITERAL_OPS["Nat.log2"](2**64), 64)
         self.assertEqual(LITERAL_OPS["Nat.pred"](0), 0)
+
+    def test_repeated_equation_gets_a_fresh_name(self) -> None:
+        # Hunts mutate children of literal-arith mutations; the second
+        # equation must not redeclare the first one's theorem.
+        from pestycyd.transforms import _declared_names, append_literal_equation
+
+        seed = Document.load(Path(__file__).resolve().parents[1] / "corpus/good/nat-ops-small.ndjson")
+        once = append_literal_equation(seed, "Nat.add", (2, 3), 5)
+        twice = append_literal_equation(once, "Nat.add", (2, 3), 5)
+        names = _declared_names(list(twice.lines))
+        self.assertIn("pestycydLiteral", names)
+        self.assertIn("pestycydLiteral1", names)
+        declared = [line["thm"]["name"] for line in twice.lines if "thm" in line]
+        self.assertEqual(len(declared), len(set(declared)))
 
     def test_needs_the_constants_it_mentions(self) -> None:
         from pestycyd.campaigns import CAMPAIGNS
