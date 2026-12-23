@@ -628,8 +628,9 @@ class LiteralArithTests(unittest.TestCase):
         self.assertEqual(LITERAL_OPS["Nat.mod"](7, 0), 7)
         self.assertEqual(LITERAL_OPS["Nat.gcd"](0, 0), 0)
         self.assertEqual(LITERAL_OPS["Nat.pow"](0, 0), 1)
-        self.assertEqual(LITERAL_OPS["Nat.log2"](0), 0)
-        self.assertEqual(LITERAL_OPS["Nat.log2"](2**64), 64)
+        self.assertEqual(LITERAL_OPS["Nat.pred"](2**64), 2**64 - 1)
+        # Not computed natively: a true log2 equation is rejected by every kernel.
+        self.assertNotIn("Nat.log2", LITERAL_OPS)
         self.assertEqual(LITERAL_OPS["Nat.pred"](0), 0)
 
     def test_needs_the_constants_it_mentions(self) -> None:
