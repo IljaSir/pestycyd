@@ -274,6 +274,49 @@ class HuntTests(unittest.TestCase):
         self.assertTrue(summary.budget_exhausted)
         self.assertLess(summary.attempts, 100)
 
+    def test_unappliable_mutation_is_skipped_not_fatal(self) -> None:
+        # A mutation that cannot be applied (here: the first one raises the
+        # renumbering error seen in a long hunt) is skipped, and the hunt goes on.
+        from pestycyd.ndjson import Document
+
+        original = Document.mutated
+        calls = {"n": 0}
+
+        def flaky(self, mutation):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise ValueError("document cannot be renumbered: dangling expression reference")
+            return original(self, mutation)
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            seed = root / "seed.ndjson"
+            seed.write_text('{"idx":2}\n')
+            kernel = KernelSpec(
+                name="target",
+                command=(sys.executable, "-c", "print('accepted')", "{file}"),
+                cwd=root,
+                timeout=30.0,
+                verdict="required",
+            )
+            config = Config(path=root / "pestycyd.toml", state=root / "state", kernels=(kernel,))
+            params = HuntParams(
+                paths=[str(seed)],
+                campaigns=["metadata-boundaries"],
+                iterations=3,
+                seed=7,
+                seed_policy="accepted",
+                max_depth=1,
+                max_children=32,
+            )
+            messages: list[str] = []
+            with mock.patch.object(Document, "mutated", flaky):
+                summary = run_hunt(config, (kernel,), params, root / "state", messages.append)
+
+        self.assertEqual(summary.skipped_mutations, 1)
+        self.assertGreater(summary.attempts, 0)
+        self.assertTrue(any(m.startswith("skipped ") for m in messages))
+
     def test_semantic_only_ignores_reject_versus_internal_error(self) -> None:
         mutation = Mutation("test", "test", "differential", 0, (), "x", 1, "test")
         results = {
