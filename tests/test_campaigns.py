@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 
 from pestycyd.campaigns import CAMPAIGNS
 from pestycyd.ndjson import Document, Edit, Mutation
@@ -192,6 +193,29 @@ class CampaignTests(unittest.TestCase):
         changed = document.mutated(mutation)
         self.assertEqual(changed.lines[0]["inductive"]["types"][0]["ctors"], [3, 2])
         self.assertEqual(mutation.target, "constructor membership and ordering")
+
+    def test_duplicated_rule_is_not_aliased(self) -> None:
+        # recs-N-rules-duplicate builds [rules[0], *rules]. If the child held one
+        # dict twice, a later renumbering rewrite (def-redundant-let, def-eta-expansion)
+        # mapped its rhs twice and failed with "dangling expression reference".
+        corpus = Path(__file__).resolve().parents[1] / "corpus"
+        document = Document.load(corpus / "leads/nanoda-prop-rule-forged.ndjson")
+        duplicates = [
+            m for m in CAMPAIGNS["inductive-structure"].generate(document)
+            if m.label.endswith("-rules-duplicate")
+        ]
+        rewritten = 0
+        for duplicate in duplicates:
+            child = document.mutated(duplicate)
+            for line in child.lines:
+                for record in (line.get("inductive") or {}).get("recs", []):
+                    rules = record.get("rules", [])
+                    self.assertEqual(len({id(rule) for rule in rules}), len(rules))
+            for campaign in ("metamorphic-let", "metamorphic-eta"):
+                for rewrite in CAMPAIGNS[campaign].generate(child):
+                    child.mutated(rewrite)  # raised ValueError before
+                    rewritten += 1
+        self.assertGreater(rewritten, 0)
 
     def test_format_3_2_inductive_flags_are_deleted_and_flipped(self) -> None:
         flags = {"isImpredicative": False, "isK": False, "hasProjections": True,
