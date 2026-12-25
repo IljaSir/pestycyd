@@ -11,6 +11,18 @@ from typing import Iterator, Literal
 Oracle = Literal["guaranteed-reject", "guaranteed-accept", "differential"]
 
 
+def _tree_copy(value: object) -> object:
+    """A copy of a JSON value that shares no objects, with itself or the source.
+
+    ``copy.deepcopy`` keeps repeated references repeated: a mutation value such
+    as ``[rules[0], *rules]`` would put one dict into the child twice.  Code that
+    rewrites a document in place (renumbering) then visits that dict twice and
+    maps its references twice.  A document read from disk is always a tree, so
+    every mutated document should be one as well.
+    """
+    return json.loads(json.dumps(value))
+
+
 @dataclass(frozen=True)
 class Edit:
     line: int
@@ -263,12 +275,12 @@ class Document:
                     raise ValueError("mutation deletes a missing field")
                 del current[edit.field]
             else:
-                current[edit.field] = edit.value
+                current[edit.field] = _tree_copy(edit.value)
         for edit in sorted(mutation.line_edits, key=lambda item: item.line, reverse=True):
             if edit.kind == "insert":
                 if edit.value is None or not 0 <= edit.line <= len(changed):
                     raise ValueError("invalid line insertion")
-                changed.insert(edit.line, copy.deepcopy(edit.value))
+                changed.insert(edit.line, _tree_copy(edit.value))
             elif edit.kind == "delete":
                 if not 0 <= edit.line < len(changed):
                     raise ValueError("invalid line deletion")
@@ -276,7 +288,7 @@ class Document:
             elif edit.kind == "replace":
                 if edit.value is None or not 0 <= edit.line < len(changed):
                     raise ValueError("invalid line replacement")
-                changed[edit.line] = copy.deepcopy(edit.value)
+                changed[edit.line] = _tree_copy(edit.value)
             else:  # pragma: no cover - Literal keeps callers honest
                 raise ValueError(f"unknown line edit: {edit.kind}")
         result = Document(tuple(changed))
