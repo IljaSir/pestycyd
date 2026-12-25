@@ -309,6 +309,52 @@ class HuntTests(unittest.TestCase):
         self.assertLess(exhausted.attempts, 10_000)
         self.assertEqual(exhausted.stop_reason, "queue-empty")
 
+    def test_stop_reason_reports_stop_on(self) -> None:
+        # efficacy.py ends a hunt through stop_on once a finding kills the reference.
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            seed = root / "seed.ndjson"
+            seed.write_text('{"idx":2}\n')
+            # One kernel accepts everything, the other only the unchanged seed,
+            # so every mutant is a differential finding.
+            lenient = KernelSpec(
+                name="lenient",
+                command=(sys.executable, "-c", "print('accepted')", "{file}"),
+                cwd=root,
+                timeout=30.0,
+                verdict="required",
+            )
+            strict = KernelSpec(
+                name="strict",
+                command=(
+                    sys.executable,
+                    "-c",
+                    "import sys; text = open(sys.argv[1]).read(); "
+                    "print('accepted' if text == open(sys.argv[2]).read() else 'rejected')",
+                    "{file}",
+                    str(seed),
+                ),
+                cwd=root,
+                timeout=30.0,
+                verdict="required",
+            )
+            kernels = (lenient, strict)
+            config = Config(path=root / "pestycyd.toml", state=root / "state", kernels=kernels)
+            params = HuntParams(
+                paths=[str(seed)],
+                campaigns=["metadata-boundaries"],
+                iterations=10_000,
+                seed=7,
+                seed_policy="accepted",
+                max_depth=1,
+                max_children=32,
+                stop_on=lambda statuses: True,
+            )
+            summary = run_hunt(config, kernels, params, root / "state", None)
+
+        self.assertEqual(len(summary.findings), 1)
+        self.assertEqual(summary.stop_reason, "stop-on")
+
     def test_unappliable_mutation_is_skipped_not_fatal(self) -> None:
         # A mutation that cannot be applied (here: the first one raises the
         # renumbering error seen in a long hunt) is skipped, and the hunt goes on.

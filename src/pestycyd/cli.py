@@ -339,7 +339,8 @@ class HuntSummary:
     no_seeds: bool = False
     skipped_mutations: int = 0
     # Why the hunt ended: "budget" (time), "iterations" (--iterations reached),
-    # "queue-empty" (every queued mutation was tried) or "no-seeds".
+    # "queue-empty" (every queued mutation was tried), "stop-on" (the caller's
+    # stop_on predicate accepted a finding) or "no-seeds".
     stop_reason: str = ""
 
     @property
@@ -532,6 +533,7 @@ def run_hunt(
     attempts = 0
     budget_exhausted = False
     skipped_mutations = 0
+    stopped_on_finding = False
     # A validity-preserving transform proves the child correct only when
     # the parent was correct.  Seed policies other than "accepted" admit
     # inputs some kernel already rejects, so the guaranteed-accept oracle
@@ -669,6 +671,7 @@ def run_hunt(
                     f"{statuses(results)}{classes}"
                 )
                 if params.stop_on is not None and params.stop_on(hits[-1].statuses):
+                    stopped_on_finding = True
                     break
             if added:
                 coverage_metadata = dict(metadata)
@@ -708,10 +711,13 @@ def run_hunt(
                         queue.extend(entries)
             elif params.verbose:
                 say(f"ok {attempts} {mutation.label}: {statuses(results)}")
+    # stop_on wins over queue-empty and iterations: it is what ended the loop.
+    if stopped_on_finding:
+        stop_reason = "stop-on"
+    elif budget_exhausted:
+        stop_reason = "budget"
     # An empty queue is reported even if the iteration limit was reached at the
     # same time: it means more iterations would not have helped.
-    if budget_exhausted:
-        stop_reason = "budget"
     elif not queue:
         stop_reason = "queue-empty"
     else:
