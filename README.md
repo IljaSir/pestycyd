@@ -422,6 +422,30 @@ Add project-specific rules with `triage = ["my-triage.toml"]` under
 `[defaults]`; those files are tried before the built-in ones. Keep a rule
 narrow (`sites`, `output`, `reference`), because a broad one hides bugs.
 
+Some rules explain a deviation that could also hide a real one. The two
+`omitted-recursor-strictness` rules explain a strict checker rejecting a
+document from which `recs-N-omit` removed a recursor, even when a later
+mutation changed something else. `recheck` tests that explanation:
+
+```sh
+pestycyd recheck --state runs/hunt --report recheck.json
+```
+
+For each stored finding whose lineage removes a recursor, it builds a *twin*:
+the lineage replayed from the seed with every `recs-N-omit` writing the
+recursor list back unchanged, so the twin keeps the recursor. The plain replay
+must reproduce the stored document byte for byte (else *not replayable*), and
+the twin must equal the finding except for the restored recursors (else *not
+twinnable*: a later step such as `recs-0-...` or `extra-recursor` addressed a
+different recursor in the twin, or sharing moved lines). The kernels then run
+on the twin, which is judged like a hunt's mutant, with the last step's oracle,
+`tolerate` and the lenient groups: *cleared* if that is not interesting,
+*explained* if another triage rule covers it, and `DIFFER` otherwise. `--seeds
+DIR` finds seeds by file name when the state was moved. Every kernel that
+judged the stored finding must also judge its twin, else it is *not checked*.
+The command exits non-zero if a finding disagrees, is not checked or cannot be
+replayed; not twinnable findings are listed but leave the exit code alone.
+
 ## Per-declaration verdicts
 
 Kernels answer once per document, so a disagreement says *that* checkers

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import collections
 import dataclasses
+import fnmatch
 import hashlib
 import json
 import random
@@ -24,10 +26,11 @@ from .locate import declarations, first_refusal, prefix
 from .minimize import ddmin, well_formed_export
 from .ndjson import Document, Mutation, files
 from .outcomes import Outcome
+from .recheck import load_sidecar, prepare as prepare_recheck
 from .rewrite import canonical_false_theorem, canonicalize, prelude_lines, renumber
 from .runner import run_matrix, run_probe
 from .store import FindingStore, atomic_text
-from .triage import lineage_ancestry, load_triage, mutation_sites, triage, triage_metadata
+from .triage import REFERENCE_KERNEL, lineage_ancestry, load_triage, mutation_sites, triage, triage_metadata
 
 
 def matrix_json(results: dict[str, Outcome]) -> dict[str, object]:
@@ -999,6 +1002,100 @@ def efficacy_command(config: Config, _kernels: tuple[KernelSpec, ...], args: arg
     return run_efficacy(config, args)
 
 
+def _explains_omitted_recursors(rule) -> bool:  # type: ignore[no-untyped-def]
+    """Whether a triage rule could excuse the very deviation recheck is testing."""
+    probe = "inductive-structure/recs-0-omit"
+    return (
+        rule.id.startswith("omitted-recursor-strictness")
+        or any(fnmatch.fnmatchcase(probe, pattern) for pattern in rule.ancestors)
+        or any(fnmatch.fnmatchcase("inductive.recs", pattern) for pattern in rule.sites)
+        or any(fnmatch.fnmatchcase("recs-0-omit", pattern) for pattern in rule.labels)
+    )
+
+
+def recheck_command(config: Config, kernels: tuple[KernelSpec, ...], args: argparse.Namespace) -> int:
+    """Rerun findings that omit a recursor on a twin that keeps it (see recheck.py)."""
+    root = args.state or config.state
+    findings_dir = root / "findings"
+    cases = sorted(findings_dir.glob("*.ndjson"))
+    if not cases:
+        print(f"recheck: no findings stored under {findings_dir}")
+        return 0
+    checks = [c for c in (prepare_recheck(case, load_sidecar(case), args.seeds) for case in cases) if c]
+    if not checks:
+        print(f"recheck: none of {len(cases)} findings omits a recursor")
+        return 0
+    out = args.out or root / "recheck"
+    out.mkdir(parents=True, exist_ok=True)
+    tolerated = {kernel.name: frozenset(kernel.tolerate) for kernel in kernels if kernel.tolerate}
+    rules = tuple(rule for rule in load_triage(config.triage) if not _explains_omitted_recursors(rule))
+    present = {kernel.name for kernel in kernels}
+    outcomes = ("cleared", "explained", "disagreement", "not-checked", "not-twinnable", "not-replayable")
+    counts = dict.fromkeys(outcomes, 0)
+    rows: list[dict[str, object]] = []
+    for check in checks:
+        metadata = check.metadata
+        stored = {name: result.get("status") for name, result in (metadata.get("results") or {}).items()
+                  if isinstance(result, dict)}
+        row: dict[str, object] = {"finding": check.finding, "stored": stored}
+        missing = sorted((set(stored) or {REFERENCE_KERNEL}) - present)
+        if check.twin is not None and missing:
+            # A twin judged by fewer kernels than the finding proves nothing.
+            check.outcome, check.reason = "not-checked", "kernels missing: " + ", ".join(missing)
+        if check.twin is not None and check.outcome == "twin":
+            twin = out / f"{check.finding}.twin.ndjson"
+            atomic_text(twin, check.twin.render())
+            row["twin"] = str(twin)
+            results = run_matrix(kernels, twin, args.workers)
+            check.statuses = {name: result.status for name, result in results.items()}
+            lineage = metadata["lineage"]
+            last = Mutation.from_json(lineage[-1])  # carries the composed oracle
+            interesting, reason = is_interesting(
+                last, results, tolerated=tolerated, lenient=config.hunt_lenient
+            )
+            values = set(check.statuses.values())
+            if not interesting:
+                check.outcome = "cleared"
+                check.reason = (
+                    f"all {values.pop()}" if len(values) == 1 else "lenient group or tolerated status"
+                )
+            else:
+                parent_lines = check.parent.lines if check.parent is not None else ()
+                verdict = triage(
+                    rules, last.campaign, last.label, last.oracle,
+                    {name: result.json() for name, result in results.items()},
+                    mutation_sites(parent_lines, lineage[-1]),
+                    lineage_ancestry(lineage),
+                )
+                if verdict.known:
+                    check.outcome = "explained"
+                    check.reason = "explained by " + ", ".join(verdict.rule_ids)
+                else:
+                    check.outcome = "disagreement"
+                    check.reason = reason
+                    print(f"DIFFER {check.finding}: {statuses(results)} ({reason})")
+        if check.outcome in ("not-checked", "not-twinnable", "not-replayable"):
+            print(f"{check.outcome.upper()} {check.finding}: {check.reason}")
+        counts[check.outcome] += 1
+        row.update(outcome=check.outcome, reason=check.reason, statuses=check.statuses)
+        rows.append(row)
+    if args.report:
+        report = {"schema": "pestycyd-recheck-1", "kernels": [k.public() for k in kernels], "findings": rows}
+        atomic_text(args.report, json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+    reasons = collections.Counter(str(row["reason"]) for row in rows if row["outcome"] == "cleared")
+    detail = ", ".join(f"{n} {why}" for why, n in reasons.most_common())
+    print(
+        f"recheck: {len(checks)} findings omit a recursor; {counts['cleared']} cleared"
+        + (f" ({detail})" if detail else "")
+        + f", {counts['explained']} explained by other rules, {counts['disagreement']} disagree with "
+        f"the recursor kept, {counts['not-checked']} not checked, {counts['not-twinnable']} not "
+        f"twinnable, {counts['not-replayable']} not replayable"
+    )
+    # A not-twinnable finding is listed but is no worse off than without recheck.
+    failed = ("disagreement", "not-checked", "not-replayable")
+    return 1 if any(counts[name] for name in failed) else 0
+
+
 def findings_command(config: Config, _kernels: tuple[KernelSpec, ...], args: argparse.Namespace) -> int:
     """Group stored findings by their canonicalized case.
 
@@ -1363,6 +1460,18 @@ def parser() -> argparse.ArgumentParser:
         "--all", action="store_true", help="also list clusters that triage.toml explains"
     )
     command.set_defaults(function=findings_command)
+
+    command = sub.add_parser(
+        "recheck",
+        help="rerun findings that omit a recursor on a twin that keeps it",
+    )
+    command.add_argument("--state", type=Path)
+    command.add_argument("--report", type=Path)
+    command.add_argument("--out", type=Path, help="where to write the twins (default STATE/recheck)")
+    command.add_argument(
+        "--seeds", type=Path, help="find seeds by file name here if their stored path is gone"
+    )
+    command.set_defaults(function=recheck_command)
     return root
 
 
