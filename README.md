@@ -214,6 +214,15 @@ the sidecar as `seed_matched_finding_expectations`.
 `--feedback-depth-first` runs children of a coverage- or behavior-expanding
 input immediately, which is useful for multi-step escalation from a near-miss;
 the default breadth-first schedule remains better for broad corpus discovery.
+`--parent-policy` decides which of those inputs get children, judged like
+`--seed-policy`. The default `all` keeps every one. A kernel stops at the first
+error, so in a broad hunt for accept-side bugs the children of a rejected input
+mostly retest that error. `--parent-policy accepted` instead spends the depth on
+inputs every kernel accepts. It also cuts off what the paragraph above relies
+on: escalation from a near-miss that some kernel rejects, and most growth under
+`--behavior-feedback`, which comes from changed outcomes. A kernel that declines
+a feature counts against `accepted` (and `consensus`), so its inputs get no
+children either.
 `--budget-seconds` stops the loop after a wall-time budget, which keeps large
 campaigns inside a fixed test window.
 
