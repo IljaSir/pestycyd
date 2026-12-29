@@ -55,6 +55,7 @@ def stand_in(root: Path, name: str, script: str) -> KernelSpec:
 
 
 LENIENT = "print('accepted')"
+DECLINE = "import sys; print('declined'); sys.exit(2)"
 # Accepts a well-formed document that carries recursor records and no marker.
 STRICT = (
     "import sys, json; t = open(sys.argv[1]).read(); "
@@ -209,6 +210,20 @@ class RecheckTests(unittest.TestCase):
             code, output, report = run_recheck(root, (stand_in(root, "strict", STRICT),))
         self.assertEqual(report["findings"][0]["outcome"], "not-checked")
         self.assertIn("lenient", report["findings"][0]["reason"])
+        self.assertEqual(code, 1)
+
+    def test_twin_that_every_kernel_declines_is_not_checked(self) -> None:
+        # All kernels agree on the twin, but none of them judged it: that clears
+        # nothing.
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            findings = root / "state" / "findings"
+            findings.mkdir(parents=True)
+            store_finding(findings, SEED, [self.omit], ("lenient", "strict"))
+            kernels = (stand_in(root, "lenient", DECLINE), stand_in(root, "strict", DECLINE))
+            code, output, report = run_recheck(root, kernels)
+        self.assertEqual(report["findings"][0]["outcome"], "not-checked")
+        self.assertIn("decline", report["findings"][0]["reason"])
         self.assertEqual(code, 1)
 
     def test_restored_recursor_changed_in_the_twin_is_not_twinnable(self) -> None:
