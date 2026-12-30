@@ -180,21 +180,27 @@ class TransformTests(unittest.TestCase):
         self.assertEqual(len(block("3.1.0", ctor)["recs"][0]["rules"]), 1)
         self.assertEqual(block("3.2.0", ctor)["recs"][0]["rules"], [])
 
-    def test_forged_recursors_lack_a_minor_premise_and_prove_false(self) -> None:
-        for variant in (*FORGED_RECURSORS, "single-control", "mutual-control"):
-            with self.subTest(variant=variant):
-                changed = append_forged_recursor(self.document, variant)
-                self.assert_well_formed(changed)
-                block = next(line["inductive"] for line in reversed(changed.lines) if "inductive" in line)
-                table, first = expr_table(changed), block["recs"][0]
-                binders, body = 0, first["type"]
-                while "forallE" in table[body]:
-                    binders, body = binders + 1, table[body]["forallE"]["body"]
-                minors = binders - first["numMotives"] - 1
-                control = variant.endswith("control")
-                self.assertEqual(minors, len(block["types"]) if control else int(variant.endswith("missing-minor")))
-                self.assertEqual(minors != first["numMinors"], variant.endswith("hidden"))
-                self.assertEqual("thm" in changed.lines[-1], not control)
+    def test_forged_recursor_is_the_only_fault_of_its_block(self) -> None:
+        new_format = Document(({"meta": {"format": {"version": "3.2.0"}}}, *self.document.lines[1:]))
+        for document, small in ((self.document, False), (new_format, True)):
+            for variant in (*FORGED_RECURSORS, "single-control", "mutual-control"):
+                with self.subTest(variant=variant, small=small):
+                    changed = append_forged_recursor(document, variant)
+                    self.assert_well_formed(changed)
+                    block = next(line["inductive"] for line in reversed(changed.lines) if "inductive" in line)
+                    table, minors = expr_table(changed), []
+                    for rec in block["recs"]:
+                        binders, body = 0, rec["type"]
+                        while "forallE" in table[body]:
+                            binders, body = binders + 1, table[body]["forallE"]["body"]
+                        minors.append(binders - rec["numMotives"] - 1)
+                    count, control = len(block["types"]), variant.endswith("control")
+                    self.assertEqual(minors[0], count if control else int(variant.endswith("missing-minor")))
+                    self.assertEqual(minors[1:], [count] * (count - 1))
+                    self.assertEqual(minors[0] != block["recs"][0]["numMinors"], variant.endswith("hidden"))
+                    self.assertEqual([bool(rec["rules"]) for rec in block["recs"]],
+                                     [not small and (control or index > 0) for index in range(count)])
+                    self.assertEqual("thm" in changed.lines[-1], not control)
 
     def test_cache_confusions_share_the_body_of_a_valid_and_a_false_proof(self) -> None:
         from pathlib import Path

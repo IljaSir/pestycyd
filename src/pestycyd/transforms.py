@@ -1390,7 +1390,7 @@ def append_large_elimination(document: Document, variant: str) -> Document:
 # Blocks and what is wrong with the type of their first recursor.
 FORGED_RECURSORS = tuple(
     f"{shape}-{fault}" for shape, faults in (
-        ("single", ("no-minors", "no-minors-hidden")),
+        ("single", ("no-minors", "no-minors-hidden", "extra-motive")),
         ("mutual", ("no-minors", "no-minors-hidden", "missing-minor")),
     ) for fault in faults
 )
@@ -1400,13 +1400,18 @@ def append_forged_recursor(document: Document, variant: str) -> Document:
     """Append a block with a recursor that skips a case, and ``theorem : ∀ p : Prop, p``.
 
     ``single`` is ``inductive X : Type | x``; ``mutual`` adds ``Y | y : X → Y``.
-    The first recursor lacks every minor premise (``no-minors``), lacks only
-    that of ``X.x`` (``missing-minor``), or lacks all while its ``numMinors``
-    claims the right number (``no-minors-hidden``).  Its type is well formed
-    and it has no reduction rules to get wrong, so only a comparison with
-    the recursor of the block finds the fault.  The theorem applies it at
-    ``fun _ => p``: acceptance is a proof of ``False``.  ``single-control``
-    and ``mutual-control`` have the exact recursors and no theorem.
+    ``X.rec`` lacks every minor premise (``no-minors``), lacks only that of
+    ``X.x`` (``missing-minor``), or lacks all while its ``numMinors`` claims
+    the right number (``no-minors-hidden``).  ``extra-motive`` gives the
+    recursor of the single type a second motive as well, which makes it look
+    like that of a mutual block.  Every other recursor is right.
+
+    In format 3.2 the types eliminate only into ``Prop``, so that no recursor
+    has computation rules and the type of ``X.rec`` is the only fault of the
+    block.  Older formats have no such types: there ``X.rec`` lacks its rule
+    too.  The theorem applies ``X.rec`` at ``fun _ => p``: acceptance is a
+    proof of ``False``.  ``single-control`` and ``mutual-control`` have the
+    exact recursors and no theorem.
     """
     shape, _, fault = variant.partition("-")
     control = fault == "control"
@@ -1424,8 +1429,12 @@ def append_forged_recursor(document: Document, variant: str) -> Document:
     u_name, a_name, h_name, t_name, p_name = (out.name(text) for text in ("u", "a", "h", "t", "p"))
     motive_names = [out.name(f"motive_{index + 1}" if mutual else "motive") for index in range(len(members))]
     one = out.add("il", succ=0)
-    u = out.add("il", param=u_name)
-    prop, type_, sort_u = out.add("ie", sort=0), out.add("ie", sort=one), out.add("ie", sort=u)
+    prop, type_ = out.add("ie", sort=0), out.add("ie", sort=one)
+    large = format_version(document) < (3, 2)
+    params, target = [], prop
+    if large:
+        params = [out.add("il", param=u_name)]
+        target = out.add("ie", sort=params[0])
     bvars: dict[int, int] = {}
 
     def var(depth: int, level: int) -> int:
@@ -1438,7 +1447,7 @@ def append_forged_recursor(document: Document, variant: str) -> Document:
     consts = [out.add("ie", const={"name": name, "us": []}) for name, _ in members]
     ctors = [out.add("ie", const={"name": name, "us": []}) for _, name in members]
     count = len(members)
-    motives = [(motive_names[i], out.pi(t_name, consts[i], sort_u), True) for i in range(count)]
+    motives = [(motive_names[i], out.pi(t_name, consts[i], target), True) for i in range(count)]
 
     def minors(start: int, kept: list[int]) -> list[tuple[int, int, bool]]:
         result = []
@@ -1454,20 +1463,22 @@ def append_forged_recursor(document: Document, variant: str) -> Document:
         return result
 
     every = list(range(count))
-    kept = every if control else [1] if fault == "missing-minor" else []
+    kept = [1] if fault == "missing-minor" else []
+    extra = [(out.name("motive_2"), out.pi(t_name, prop, target), True)] if fault == "extra-motive" else []
     recs = []
     for which in range(count):
-        telescope = [*motives, *minors(count, kept)]
+        faulty = which == 0 and not control
+        telescope = [*motives, *extra, *minors(count, kept)] if faulty else [*motives, *minors(count, every)]
         depth = len(telescope)
         body = out.pi(t_name, consts[which], out.app(var(depth + 1, which), var(depth + 1, depth)))
         for name, domain, implicit in reversed(telescope):
             body = out.pi(name, domain, body, implicit)
         rules = []
-        if control:
+        if large and not faulty:
             if which == 0:
                 rhs, nfields = var(depth, count), 0
             else:
-                call = out.add("ie", const={"name": rec_names[0], "us": [u]})
+                call = out.add("ie", const={"name": rec_names[0], "us": params})
                 for level in range(depth + 1):
                     call = out.app(call, var(depth + 1, level))
                 field = var(depth + 1, depth)
@@ -1477,14 +1488,14 @@ def append_forged_recursor(document: Document, variant: str) -> Document:
                 rhs = out.lam(name, domain, rhs)
             rules = [{"ctor": members[which][1], "nfields": nfields, "rhs": rhs}]
         recs.append({
-            "all": [name for name, _ in members], "isUnsafe": False, "k": False, "levelParams": [u_name],
+            "all": [name for name, _ in members], "isUnsafe": False, "k": False, "levelParams": [u_name] if large else [],
             "name": rec_names[which], "numIndices": 0,
-            "numMinors": count if fault == "no-minors-hidden" else len(kept),
-            "numMotives": count, "numParams": 0, "rules": rules, "type": body,
+            "numMinors": len(kept) if faulty and fault != "no-minors-hidden" else count,
+            "numMotives": count + len(extra) if faulty else count, "numParams": 0, "rules": rules, "type": body,
         })
     lines.append({"inductive": {
         "types": [{"all": [name for name, _ in members], "ctors": [ctor], "isRec": mutual, "isUnsafe": False,
-                   **_type_flags(document, projections=True, eta=not mutual, large=True),
+                   **_type_flags(document, projections=True, eta=not mutual),
                    "levelParams": [], "name": name, "numIndices": 0, "numNested": 0, "numParams": 0,
                    "type": type_} for name, ctor in members],
         "ctors": [{"cidx": 0, "induct": name, "isUnsafe": False, "levelParams": [], "name": ctor,
@@ -1495,10 +1506,10 @@ def append_forged_recursor(document: Document, variant: str) -> Document:
     }})
     if control:
         return Document(tuple(lines))
-    # fun p => X.rec.{0} (fun _ => p) ... x, the kept minor being fun _ h => h.
-    value = out.add("ie", const={"name": rec_names[0], "us": [0]})
-    for const in consts:
-        value = out.app(value, out.lam(t_name, const, var(2, 0)))
+    # fun p => X.rec (fun _ => p) ... x, the kept minor being fun _ h => h.
+    value = out.add("ie", const={"name": rec_names[0], "us": [0 for _ in params]})
+    for domain in [*consts, *(prop for _ in extra)]:
+        value = out.app(value, out.lam(t_name, domain, var(2, 0)))
     for _ in kept:
         value = out.app(value, out.lam(a_name, consts[0], out.lam(h_name, var(2, 0), var(3, 2))))
     value = out.lam(p_name, prop, out.app(value, ctors[0]))
