@@ -1387,6 +1387,127 @@ def append_large_elimination(document: Document, variant: str) -> Document:
     return Document(tuple(lines))
 
 
+# Blocks and what is wrong with the type of their first recursor.
+FORGED_RECURSORS = tuple(
+    f"{shape}-{fault}" for shape, faults in (
+        ("single", ("no-minors", "no-minors-hidden")),
+        ("mutual", ("no-minors", "no-minors-hidden", "missing-minor")),
+    ) for fault in faults
+)
+
+
+def append_forged_recursor(document: Document, variant: str) -> Document:
+    """Append a block with a recursor that skips a case, and ``theorem : ∀ p : Prop, p``.
+
+    ``single`` is ``inductive X : Type | x``; ``mutual`` adds ``Y | y : X → Y``.
+    The first recursor lacks every minor premise (``no-minors``), lacks only
+    that of ``X.x`` (``missing-minor``), or lacks all while its ``numMinors``
+    claims the right number (``no-minors-hidden``).  Its type is well formed
+    and it has no reduction rules to get wrong, so only a comparison with
+    the recursor of the block finds the fault.  The theorem applies it at
+    ``fun _ => p``: acceptance is a proof of ``False``.  ``single-control``
+    and ``mutual-control`` have the exact recursors and no theorem.
+    """
+    shape, _, fault = variant.partition("-")
+    control = fault == "control"
+    if variant not in FORGED_RECURSORS and not (control and shape in ("single", "mutual")):
+        raise ValueError(f"unknown forged recursor: {variant}")
+    mutual = shape == "mutual"
+    lines = list(document.lines)
+    out = _Appender(lines)
+    x_name = out.name("PestycydForged")
+    members = [(x_name, out.add("in", str={"pre": x_name, "str": "x"}))]
+    if mutual:
+        y_name = out.name("PestycydForgedNext")
+        members.append((y_name, out.add("in", str={"pre": y_name, "str": "y"})))
+    rec_names = [out.add("in", str={"pre": name, "str": "rec"}) for name, _ in members]
+    u_name, a_name, h_name, t_name, p_name = (out.name(text) for text in ("u", "a", "h", "t", "p"))
+    motive_names = [out.name(f"motive_{index + 1}" if mutual else "motive") for index in range(len(members))]
+    one = out.add("il", succ=0)
+    u = out.add("il", param=u_name)
+    prop, type_, sort_u = out.add("ie", sort=0), out.add("ie", sort=one), out.add("ie", sort=u)
+    bvars: dict[int, int] = {}
+
+    def var(depth: int, level: int) -> int:
+        """The binder at ``level`` (outermost 0), seen under ``depth`` binders."""
+        index = depth - 1 - level
+        if index not in bvars:
+            bvars[index] = out.add("ie", bvar=index)
+        return bvars[index]
+
+    consts = [out.add("ie", const={"name": name, "us": []}) for name, _ in members]
+    ctors = [out.add("ie", const={"name": name, "us": []}) for _, name in members]
+    count = len(members)
+    motives = [(motive_names[i], out.pi(t_name, consts[i], sort_u), True) for i in range(count)]
+
+    def minors(start: int, kept: list[int]) -> list[tuple[int, int, bool]]:
+        result = []
+        for position, which in enumerate(kept):
+            depth = start + position
+            if which == 0:
+                domain = out.app(var(depth, 0), ctors[0])
+            else:  # ∀ (a : X), motive_1 a → motive_2 (y a)
+                domain = out.pi(a_name, consts[0], out.pi(
+                    h_name, out.app(var(depth + 1, 0), var(depth + 1, depth)),
+                    out.app(var(depth + 2, 1), out.app(ctors[1], var(depth + 2, depth)))))
+            result.append((members[which][1], domain, False))
+        return result
+
+    every = list(range(count))
+    kept = every if control else [1] if fault == "missing-minor" else []
+    recs = []
+    for which in range(count):
+        telescope = [*motives, *minors(count, kept)]
+        depth = len(telescope)
+        body = out.pi(t_name, consts[which], out.app(var(depth + 1, which), var(depth + 1, depth)))
+        for name, domain, implicit in reversed(telescope):
+            body = out.pi(name, domain, body, implicit)
+        rules = []
+        if control:
+            if which == 0:
+                rhs, nfields = var(depth, count), 0
+            else:
+                call = out.add("ie", const={"name": rec_names[0], "us": [u]})
+                for level in range(depth + 1):
+                    call = out.app(call, var(depth + 1, level))
+                field = var(depth + 1, depth)
+                rhs = out.lam(a_name, consts[0], out.app(out.app(var(depth + 1, count + 1), field), call))
+                nfields = 1
+            for name, domain, _ in reversed(telescope):
+                rhs = out.lam(name, domain, rhs)
+            rules = [{"ctor": members[which][1], "nfields": nfields, "rhs": rhs}]
+        recs.append({
+            "all": [name for name, _ in members], "isUnsafe": False, "k": False, "levelParams": [u_name],
+            "name": rec_names[which], "numIndices": 0,
+            "numMinors": count if fault == "no-minors-hidden" else len(kept),
+            "numMotives": count, "numParams": 0, "rules": rules, "type": body,
+        })
+    lines.append({"inductive": {
+        "types": [{"all": [name for name, _ in members], "ctors": [ctor], "isRec": mutual, "isUnsafe": False,
+                   **_type_flags(document, projections=True, eta=not mutual, large=True),
+                   "levelParams": [], "name": name, "numIndices": 0, "numNested": 0, "numParams": 0,
+                   "type": type_} for name, ctor in members],
+        "ctors": [{"cidx": 0, "induct": name, "isUnsafe": False, "levelParams": [], "name": ctor,
+                   "numFields": which, "numParams": 0,
+                   "type": consts[0] if which == 0 else out.pi(a_name, consts[0], consts[1])}
+                  for which, (name, ctor) in enumerate(members)],
+        "recs": recs,
+    }})
+    if control:
+        return Document(tuple(lines))
+    # fun p => X.rec.{0} (fun _ => p) ... x, the kept minor being fun _ h => h.
+    value = out.add("ie", const={"name": rec_names[0], "us": [0]})
+    for const in consts:
+        value = out.app(value, out.lam(t_name, const, var(2, 0)))
+    for _ in kept:
+        value = out.app(value, out.lam(a_name, consts[0], out.lam(h_name, var(2, 0), var(3, 2))))
+    value = out.lam(p_name, prop, out.app(value, ctors[0]))
+    use_name = out.add("in", str={"pre": x_name, "str": "use"})
+    lines.append({"thm": {"all": [use_name], "levelParams": [], "name": use_name,
+                          "type": out.pi(p_name, prop, var(1, 0)), "value": value}})
+    return Document(tuple(lines))
+
+
 def _shared(document: Document) -> Document:
     """Merge the records a rewrite re-interned (``bvar 0``, ``Sort 0``, ...).
 
@@ -1419,6 +1540,8 @@ def apply_rewrite(document: Document, rewrite: Rewrite) -> Document:
         return _appended(document, append_undeclared_inductive(document, str(rewrite.params[0])))
     if kind == "append-safety-fault":
         return _appended(document, append_safety_fault(document, str(rewrite.params[0])))
+    if kind == "append-forged-recursor":
+        return _appended(document, append_forged_recursor(document, str(rewrite.params[0])))
     if kind == "append-index-elimination":
         return _appended(document, append_index_elimination(document))
     if kind == "append-literal-equation":

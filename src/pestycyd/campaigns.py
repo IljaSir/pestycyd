@@ -11,7 +11,7 @@ from .parser_strictness import parser_strictness
 from .rewrite import TRUSTED_PRELUDE, _declared, _name_strings, prelude_lines
 from .transforms import (
     NONZERO_IMPOSTORS,
-    SAFETY_FAULTS,
+    FORGED_RECURSORS, SAFETY_FAULTS,
     SENSITIVE_NAME_ROOTS,
     ZERO_DISGUISES,
     clonable_value,
@@ -1825,6 +1825,13 @@ def single_fault(document: Document) -> Iterable[Mutation]:
         "a proposition's data fields must be literal indices for large elimination",
         rewrite=Rewrite("append-index-elimination", len(lines) - 1),
     )
+    for variant in FORGED_RECURSORS:
+        yield Mutation(
+            "single-fault", f"forged-recursor-{variant}", "guaranteed-reject",
+            len(lines) - 1, (), "inductive", variant,
+            "a recursor's type must be the one its block generates",
+            rewrite=Rewrite("append-forged-recursor", len(lines) - 1, (), (variant,)),
+        )
     for site in ("type", "ctor"):
         yield Mutation(
             "single-fault", f"undeclared-universe-inductive-{site}", "guaranteed-reject",

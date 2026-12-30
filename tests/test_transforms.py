@@ -13,6 +13,8 @@ from pestycyd.transforms import (
     ZERO_DISGUISES,
     append_field_inductive,
     append_prop_impostor,
+    FORGED_RECURSORS,
+    append_forged_recursor,
     append_index_elimination,
     append_safety_fault,
     append_undeclared_inductive,
@@ -114,7 +116,7 @@ class TransformTests(unittest.TestCase):
             {
                 "let-ill-typed-def", "theorem-of-type", "undeclared-universe", "non-positive",
                 "field-too-large", "large-elimination-two-ctors", "large-elimination-data-field",
-                "undeclared-universe-inductive-type", "undeclared-universe-inductive-ctor",
+                *(f"forged-recursor-{variant}" for variant in FORGED_RECURSORS), "undeclared-universe-inductive-type", "undeclared-universe-inductive-ctor",
                 "unsafe-in-safe", "unsafe-loop-theorem", "partial-in-safe", "opaque-unfolded",
                 "large-elimination-field-inside-index",
             },
@@ -175,6 +177,22 @@ class TransformTests(unittest.TestCase):
         ctor = lambda d: append_undeclared_inductive(d, "ctor", True)
         self.assertEqual(len(block("3.1.0", ctor)["recs"][0]["rules"]), 1)
         self.assertEqual(block("3.2.0", ctor)["recs"][0]["rules"], [])
+
+    def test_forged_recursors_lack_a_minor_premise_and_prove_false(self) -> None:
+        for variant in (*FORGED_RECURSORS, "single-control", "mutual-control"):
+            with self.subTest(variant=variant):
+                changed = append_forged_recursor(self.document, variant)
+                self.assert_well_formed(changed)
+                block = next(line["inductive"] for line in reversed(changed.lines) if "inductive" in line)
+                table, first = expr_table(changed), block["recs"][0]
+                binders, body = 0, first["type"]
+                while "forallE" in table[body]:
+                    binders, body = binders + 1, table[body]["forallE"]["body"]
+                minors = binders - first["numMotives"] - 1
+                control = variant.endswith("control")
+                self.assertEqual(minors, len(block["types"]) if control else int(variant.endswith("missing-minor")))
+                self.assertEqual(minors != first["numMinors"], variant.endswith("hidden"))
+                self.assertEqual("thm" in changed.lines[-1], not control)
 
     def test_undeclared_inductive_binds_its_universe_only_in_the_control(self) -> None:
         for site in UNDECLARED_INDUCTIVE_SITES:
