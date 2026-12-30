@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import copy
 
-from .ndjson import Document, Rewrite
+from .ndjson import Document, Rewrite, format_version
 from .rewrite import (
     DECLARATION_KINDS,
     FRESH,
@@ -1010,6 +1010,22 @@ def append_safety_fault(document: Document, fault: str, control: bool = False) -
     return Document(tuple(lines))
 
 
+def _type_flags(
+    document: Document, *, impredicative: bool = False, k: bool = False, projections: bool = False,
+    eta: bool = False, large: bool = False,
+) -> dict[str, bool]:
+    """The flags of an appended inductive type, in ``document``'s format.
+
+    Format 3.2.0 (Lean 4.38) drops ``isReflexive`` and adds five flags that
+    the official kernel checks.  A block in the wrong format is refused for
+    its keys, which would hide the fault under test.
+    """
+    if format_version(document) < (3, 2):
+        return {"isReflexive": False}
+    return {"isImpredicative": impredicative, "isK": k, "hasProjections": projections,
+            "hasEta": eta, "hasLargeElim": large}
+
+
 def append_index_elimination(document: Document, control: bool = False) -> Document:
     """Append ``Q : Prop → Prop`` with a large recursor, then use it at ``Type``.
 
@@ -1019,7 +1035,8 @@ def append_index_elimination(document: Document, control: bool = False) -> Docum
     fault is ``mk : (x : Prop) → Q (x → x)``, where ``x`` only occurs
     inside an index, so only the small recursor is derivable and
     ``use := fun a t => Q.rec (fun _ _ => Type) (fun _ => Prop) t`` needs
-    the forged large one.
+    the forged large one.  Lean 4.38 no longer eliminates either one into
+    ``Type``, so with format 3.2.0 ``control`` is invalid as well.
     """
     lines = list(document.lines)
     out = _Appender(lines)
@@ -1049,7 +1066,8 @@ def append_index_elimination(document: Document, control: bool = False) -> Docum
         a_name, prop, out.pi(t_name, out.app(q, b0), out.app(out.app(b3, b1), b0)), implicit=True)), implicit=True)
     rhs = out.lam(motive_name, motive_type, out.lam(mk_name, minor, out.lam(x_name, prop, out.app(b1, b0))))
     lines.append({"inductive": {
-        "types": [{"all": [q_name], "ctors": [mk_name], "isRec": False, "isReflexive": False, "isUnsafe": False,
+        "types": [{"all": [q_name], "ctors": [mk_name], "isRec": False, "isUnsafe": False,
+                   **_type_flags(document, impredicative=True),
                    "levelParams": [], "name": q_name, "numIndices": 1, "numNested": 0, "numParams": 0,
                    "type": q_type}],
         "ctors": [{"cidx": 0, "induct": q_name, "isUnsafe": False, "levelParams": [], "name": mk_name,
@@ -1201,7 +1219,8 @@ def append_field_inductive(document: Document, fault: str) -> Document:
     # fun motive mk a => mk a.
     rhs = out.lam(motive_name, motive_type, out.lam(mk_name, minor, out.lam(a_name, field, out.app(b1, b0))))
     lines.append({"inductive": {
-        "types": [{"all": [i_name], "ctors": [mk_name], "isRec": fault == "non-positive", "isReflexive": False, "isUnsafe": False,
+        "types": [{"all": [i_name], "ctors": [mk_name], "isRec": fault == "non-positive", "isUnsafe": False,
+                   **_type_flags(document, projections=True, eta=fault != "non-positive", large=True),
                    "levelParams": [], "name": i_name, "numIndices": 0, "numNested": 0, "numParams": 0,
                    "type": type_}],
         "ctors": [{"cidx": 0, "induct": i_name, "isUnsafe": False, "levelParams": [], "name": mk_name,
@@ -1262,15 +1281,20 @@ def append_undeclared_inductive(document: Document, site: str, declared: bool = 
         fields, rec_params = 1, params
     # ∀ {motive}, ∀ (mk : minor), ∀ (t : I), motive t.
     rec_type = out.pi(motive_name, motive_type, out.pi(mk_name, minor, out.pi(t_name, i, out.app(b2, b0))), implicit=True)
+    # Lean 4.38 gives an impredicative proposition no reduction rules.
+    impredicative = site == "ctor" and format_version(document) >= (3, 2)
+    rules = [] if impredicative else [{"ctor": mk_name, "nfields": fields, "rhs": rhs}]
     lines.append({"inductive": {
-        "types": [{"all": [i_name], "ctors": [mk_name], "isRec": False, "isReflexive": False, "isUnsafe": False,
+        "types": [{"all": [i_name], "ctors": [mk_name], "isRec": False, "isUnsafe": False,
+                   **(_type_flags(document, projections=True, eta=True, large=True) if site == "type"
+                      else _type_flags(document, impredicative=True)),
                    "levelParams": params, "name": i_name, "numIndices": 0, "numNested": 0, "numParams": 0,
                    "type": i_type}],
         "ctors": [{"cidx": 0, "induct": i_name, "isUnsafe": False, "levelParams": params, "name": mk_name,
                    "numFields": fields, "numParams": 0, "type": ctor_type}],
         "recs": [{"all": [i_name], "isUnsafe": False, "k": False, "levelParams": rec_params, "name": rec_name,
                   "numIndices": 0, "numMinors": 1, "numMotives": 1, "numParams": 0,
-                  "rules": [{"ctor": mk_name, "nfields": fields, "rhs": rhs}], "type": rec_type}],
+                  "rules": rules, "type": rec_type}],
     }})
     return Document(tuple(lines))
 
@@ -1317,6 +1341,7 @@ def append_large_elimination(document: Document, variant: str) -> Document:
     ctors = [out.add("ie", const={"name": name, "us": []}) for name in ctor_names]
     field = prop if variant == "data-field" else None
     count = len(ctors)
+    unit = variant == "control"
     motive_type = out.pi(t_name, p, sort_u)
     minors = []
     for index, ctor in enumerate(ctors):
@@ -1340,7 +1365,8 @@ def append_large_elimination(document: Document, variant: str) -> Document:
         rhs = out.lam(motive_name, motive_type, rhs)
         rules.append({"ctor": ctor_name, "nfields": 0 if field is None else 1, "rhs": rhs})
     lines.append({"inductive": {
-        "types": [{"all": [p_name], "ctors": ctor_names, "isRec": False, "isReflexive": False, "isUnsafe": False,
+        "types": [{"all": [p_name], "ctors": ctor_names, "isRec": False, "isUnsafe": False,
+                   **_type_flags(document, impredicative=variant == "data-field", k=unit, projections=unit, eta=unit, large=unit),
                    "levelParams": [], "name": p_name, "numIndices": 0, "numNested": 0, "numParams": 0,
                    "type": prop}],
         "ctors": [{"cidx": index, "induct": p_name, "isUnsafe": False, "levelParams": [], "name": name,

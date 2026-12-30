@@ -153,6 +153,29 @@ class TransformTests(unittest.TestCase):
             self.assertEqual(rec["rules"], [{"ctor": ctor["name"], "nfields": 1, "rhs": rec["rules"][0]["rhs"]}])
             self.assertEqual(block["types"][0]["isRec"], fault == "non-positive")
 
+    def test_appended_types_follow_the_format_of_the_document(self) -> None:
+        def block(version: str, build) -> dict:  # type: ignore[no-untyped-def,type-arg]
+            meta = {"meta": {"format": {"version": version}}}
+            changed = build(Document((meta, *self.document.lines[1:])))
+            return next(line["inductive"] for line in reversed(changed.lines) if "inductive" in line)
+
+        flags = {"isImpredicative", "isK", "hasProjections", "hasEta", "hasLargeElim"}
+        for build in (
+            lambda d: append_field_inductive(d, "control"),
+            lambda d: append_undeclared_inductive(d, "type", True),
+            lambda d: append_undeclared_inductive(d, "ctor", True),
+            append_index_elimination,
+        ):
+            old, new = block("3.1.0", build), block("3.2.0", build)
+            self.assertIn("isReflexive", old["types"][0])
+            self.assertFalse(flags & set(old["types"][0]))
+            self.assertNotIn("isReflexive", new["types"][0])
+            self.assertLessEqual(flags, set(new["types"][0]))
+        # An impredicative proposition has no reduction rules in Lean 4.38.
+        ctor = lambda d: append_undeclared_inductive(d, "ctor", True)
+        self.assertEqual(len(block("3.1.0", ctor)["recs"][0]["rules"]), 1)
+        self.assertEqual(block("3.2.0", ctor)["recs"][0]["rules"], [])
+
     def test_undeclared_inductive_binds_its_universe_only_in_the_control(self) -> None:
         for site in UNDECLARED_INDUCTIVE_SITES:
             for declared in (False, True):

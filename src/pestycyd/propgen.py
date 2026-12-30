@@ -8,8 +8,8 @@ or an index of its result.  "Never zero" is a level question, so the sorts
 here include ``Sort u``, ``imax`` and ``max`` forms, with parameters, Bool/
 Nat/Prop/universe-valued indices, proof, data, equation and recursive
 fields, and mutual blocks declared through ``variable``.  Lean's elaborator
-refuses ``Sort u`` families outright; ``bootstrap.inductiveCheckResultingUniverse``
-lifts that so the kernel decides.  Every checker must derive the recursor
+refused ``Sort u`` families before 4.38; there ``bootstrap.inductiveCheckResultingUniverse``
+lifts that so the kernel decides.  4.38 accepts them and removed the option.  Every checker must derive the recursor
 Lean exported; there is no theorem, so there are no rejects.
 """
 
@@ -113,7 +113,8 @@ class Family:
         text = "\n".join(lines)
         return re.sub(rf"\b{t}\b", name, text) if name else text
 
-    def source(self, forge: bool = False) -> str:
+    def source(self, forge: bool = False, lift: bool = False) -> str:
+        """``lift`` sets the option that Lean before 4.38 needs."""
         body = "\n".join(self.declaration(t) for t in self.types)
         if self.mutual:
             variables = f"variable{self.binders()}\n" if self.params else ""
@@ -121,7 +122,8 @@ class Family:
         if forge:
             body += f"\n\n{self.declaration('T0', TWIN, self.twin_sort())}\n\n{self.use()}"
         return (
-            "universe u v\n\nset_option bootstrap.inductiveCheckResultingUniverse false\n\n"
+            "universe u v\n\n"
+            + ("set_option bootstrap.inductiveCheckResultingUniverse false\n\n" if lift else "") +
             f"namespace {self.name}\n\n{body}\n\nend {self.name}\n"
         )
 
@@ -191,9 +193,10 @@ def forge(export: str, namespace: str) -> tuple[str, str, bool] | None:
     return Document(tuple(honest)).render(), shared.render(), large
 
 
-def elaborate(family: Family, lean: str, leanexport: str, prefix: str, forged: bool = False) -> Generated:
+def elaborate(family: Family, lean: str, leanexport: str, prefix: str, forged: bool = False,
+              lift: bool = False) -> Generated:
     forged = forged and not family.mutual
-    text = family.source(forge=forged)
+    text = family.source(forge=forged, lift=lift)
     with tempfile.TemporaryDirectory(prefix="pestycyd-propgen-") as directory:
         module = Path(directory) / f"{family.name}.lean"
         module.write_text(text)
@@ -221,6 +224,12 @@ def elaborate(family: Family, lean: str, leanexport: str, prefix: str, forged: b
     return Generated(family.name, text, honest, forged=forged_text, forged_valid=large)
 
 
+def needs_lift(version: str) -> bool:
+    """Whether ``lean --version`` names a Lean older than 4.38."""
+    found = re.search(r"version (\d+)\.(\d+)", version)
+    return found is not None and (int(found[1]), int(found[2])) < (4, 38)
+
+
 def generate(
     count: int, seed: int, lean: str = "lean", leanexport: str = "leanexport", workers: int | None = None,
     forged: bool = False,
@@ -228,5 +237,6 @@ def generate(
     rng = random.Random(seed)
     families = [Family(rng, f"PestycydProp{seed}x{number}", boundary=forged) for number in range(count)]
     prefix = _lean_prefix(lean)
+    lift = needs_lift(subprocess.run([lean, "--version"], capture_output=True, text=True, check=True).stdout)
     with ThreadPoolExecutor(max_workers=workers or os.cpu_count() or 4) as pool:
-        return list(pool.map(lambda family: elaborate(family, lean, leanexport, prefix, forged), families))
+        return list(pool.map(lambda family: elaborate(family, lean, leanexport, prefix, forged, lift), families))
