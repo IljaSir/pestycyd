@@ -1508,6 +1508,102 @@ def append_forged_recursor(document: Document, variant: str) -> Document:
     return Document(tuple(lines))
 
 
+# What a checker's cache would have to forget to accept the second theorem.
+CACHE_CONFUSIONS = {
+    "context-type": "the type of a variable from the context",
+    "proof-irrelevance": "whether the variables compared are proofs",
+    "maybe-prop": "that Sort u is not Prop",
+    "let-value": "the value of a let variable from the context",
+    "literal-bit-32": "a literal's bits above the lowest 32",
+    "literal-limb-64": "a literal's limbs above the lowest one",
+    "literal-middle-limb": "a limb in the middle of a literal",
+}
+CACHE_ARRANGEMENTS = ("once", "often", "inside", "alone", "control")
+
+
+def append_cache_confusion(document: Document, family: str, arrangement: str) -> Document:
+    """Append a valid theorem and a false one whose proofs share their body.
+
+    Both proofs are ``fun (binders) => (fun z : goal => z) h`` with the very
+    same body record, and only what the free variables stand for differs, so
+    a result cached for the body without its context carries over from the
+    first to the second.  Literal families differ in the literal instead,
+    which confuses a table that compares too little of it.
+
+    ``once`` and ``often`` declare the valid theorem 1 or 64 times first;
+    ``inside`` puts both proofs into one declaration, for caches emptied
+    between declarations.  ``alone`` has only the false theorem, and
+    ``control`` only the valid one, so that a confusion can be told from a
+    checker that is wrong about the false theorem anyway.
+    """
+    if family not in CACHE_CONFUSIONS or arrangement not in CACHE_ARRANGEMENTS:
+        raise ValueError(f"unknown cache confusion: {family}-{arrangement}")
+    lines = list(document.lines)
+    names = _declared_names(lines)
+    out = _Appender(lines)
+    p_name, q_name, t_name, x_name, y_name, h_name, z_name, u_name = (
+        out.name(text) for text in ("p", "q", "T", "x", "y", "h", "z", "u"))
+    prop = out.add("ie", sort=0)
+    var = [out.add("ie", bvar=index) for index in range(5)]
+    level_params: list[int] = []
+
+    def close(binders: list[tuple[int, int]], goal: int, body: int) -> tuple[int, int]:
+        statement, proof = goal, body
+        for name, domain in reversed(binders):
+            statement, proof = out.pi(name, domain, statement), out.lam(name, domain, proof)
+        return statement, proof
+
+    if family == "context-type":  # ∀ p q, p → p against ∀ p q, q → p
+        body = out.app(out.lam(z_name, var[2], var[0]), var[0])
+        good, bad = (close([(p_name, prop), (q_name, prop), (h_name, var[domain])], var[2], body)
+                     for domain in (1, 0))
+    elif family == "let-value":  # let T := p; h against let T := q; h, for h : p
+        inner = out.app(out.lam(z_name, var[0], var[0]), var[1])
+        good, bad = (close([(p_name, prop), (q_name, prop), (h_name, var[1])], var[goal],
+                           out.add("ie", letE={"name": t_name, "type": prop, "value": var[goal],
+                                               "body": inner, "nondep": False}))
+                     for goal in (2, 1))
+    elif family in ("proof-irrelevance", "maybe-prop"):  # P x → P y, for x y : T
+        if family == "maybe-prop":
+            level_params = [u_name]
+            other = out.add("ie", sort=out.add("il", param=u_name))
+        else:
+            other = out.add("ie", sort=out.add("il", succ=0))
+        goal = out.app(var[3], var[1])
+        body = out.app(out.lam(z_name, goal, var[0]), var[0])
+        predicate = out.pi(z_name, var[0], prop)
+        good, bad = (close([(t_name, sort), (p_name, predicate), (x_name, var[1]), (y_name, var[2]),
+                            (h_name, out.app(var[2], var[1]))], goal, body) for sort in (prop, other))
+    else:  # P a → P a against P a → P b
+        if "Nat" not in names:
+            raise ValueError("literal confusions need Nat")
+        first = 2**200 + 2**70 + 12345
+        second = first ^ {"literal-bit-32": 2**32, "literal-limb-64": 2**64, "literal-middle-limb": 2**130}[family]
+        nat = out.add("ie", const={"name": names["Nat"], "us": []})
+        predicate = out.pi(z_name, nat, prop)
+        a, b = (out.add("ie", natVal=str(value)) for value in (first, second))
+        good, bad = (close([(p_name, predicate), (h_name, out.app(var[0], a))], out.app(var[1], literal),
+                           out.app(out.lam(z_name, out.app(var[1], literal), var[0]), var[0])) for literal in (a, b))
+
+    def theorem(text: str, statement: int, proof: int) -> None:
+        free, suffix = text, 0
+        while free in names:
+            suffix += 1
+            free = f"{text}_{suffix}"
+        name = out.name(free)
+        names[free] = name
+        lines.append({"thm": {"all": [name], "levelParams": level_params, "name": name,
+                              "type": statement, "value": proof}})
+
+    for _ in range({"once": 1, "often": 64, "control": 1}.get(arrangement, 0)):
+        theorem("pestycydCachePrimer", *good)
+    if arrangement == "inside":
+        theorem("pestycydCacheConfused", bad[0], out.app(out.lam(z_name, good[0], bad[1]), good[1]))
+    elif arrangement != "control":
+        theorem("pestycydCacheConfused", *bad)
+    return Document(tuple(lines))
+
+
 def _shared(document: Document) -> Document:
     """Merge the records a rewrite re-interned (``bvar 0``, ``Sort 0``, ...).
 
@@ -1542,6 +1638,8 @@ def apply_rewrite(document: Document, rewrite: Rewrite) -> Document:
         return _appended(document, append_safety_fault(document, str(rewrite.params[0])))
     if kind == "append-forged-recursor":
         return _appended(document, append_forged_recursor(document, str(rewrite.params[0])))
+    if kind == "append-cache-confusion":
+        return _appended(document, append_cache_confusion(document, *(str(part) for part in rewrite.params)))
     if kind == "append-index-elimination":
         return _appended(document, append_index_elimination(document))
     if kind == "append-literal-equation":

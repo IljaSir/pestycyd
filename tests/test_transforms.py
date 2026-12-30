@@ -13,7 +13,9 @@ from pestycyd.transforms import (
     ZERO_DISGUISES,
     append_field_inductive,
     append_prop_impostor,
+    CACHE_CONFUSIONS,
     FORGED_RECURSORS,
+    append_cache_confusion,
     append_forged_recursor,
     append_index_elimination,
     append_safety_fault,
@@ -193,6 +195,29 @@ class TransformTests(unittest.TestCase):
                 self.assertEqual(minors, len(block["types"]) if control else int(variant.endswith("missing-minor")))
                 self.assertEqual(minors != first["numMinors"], variant.endswith("hidden"))
                 self.assertEqual("thm" in changed.lines[-1], not control)
+
+    def test_cache_confusions_share_the_body_of_a_valid_and_a_false_proof(self) -> None:
+        from pathlib import Path
+
+        nat = Document.load(Path(__file__).resolve().parents[1] / "corpus/lean-4.38/eta-pp.ndjson")
+        before = sum("thm" in line for line in nat.lines)
+        for family in CACHE_CONFUSIONS:
+            for arrangement, theorems in (("once", 2), ("often", 65), ("inside", 1), ("alone", 1), ("control", 1)):
+                with self.subTest(family=family, arrangement=arrangement):
+                    changed = append_cache_confusion(nat, family, arrangement)
+                    self.assert_well_formed(changed)
+                    added = [line["thm"] for line in changed.lines if "thm" in line][before:]
+                    self.assertEqual(len(added), theorems)
+                    if arrangement != "once":
+                        continue
+                    table, bodies = expr_table(changed), []
+                    for theorem in added:
+                        body = theorem["value"]
+                        while "lam" in table[body]:
+                            body = table[body]["lam"]["body"]
+                        bodies.append(table[body]["letE"]["body"] if "letE" in table[body] else body)
+                    self.assertNotEqual(added[0]["type"], added[1]["type"])
+                    self.assertEqual(bodies[0] == bodies[1], not family.startswith("literal-"))
 
     def test_undeclared_inductive_binds_its_universe_only_in_the_control(self) -> None:
         for site in UNDECLARED_INDUCTIVE_SITES:

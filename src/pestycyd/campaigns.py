@@ -11,7 +11,7 @@ from .parser_strictness import parser_strictness
 from .rewrite import TRUSTED_PRELUDE, _declared, _name_strings, prelude_lines
 from .transforms import (
     NONZERO_IMPOSTORS,
-    FORGED_RECURSORS, SAFETY_FAULTS,
+    CACHE_ARRANGEMENTS, CACHE_CONFUSIONS, FORGED_RECURSORS, SAFETY_FAULTS,
     SENSITIVE_NAME_ROOTS,
     ZERO_DISGUISES,
     clonable_value,
@@ -1900,6 +1900,27 @@ def literal_arith(document: Document) -> Iterable[Mutation]:
                 )
 
 
+def cache_confusion(document: Document) -> Iterable[Mutation]:
+    """A valid theorem, then a false one whose proof shares its body.
+
+    Checkers that never confuse the two reject on an ordinary type mismatch,
+    so an acceptance points at a cache keyed by too little.
+    """
+    strings = _name_strings(list(document.lines))
+    has_nat = any(strings.get(name) == "Nat" for line in document.lines for name in _declared(line))
+    last = len(document.lines) - 1
+    for family, forgotten in CACHE_CONFUSIONS.items():
+        if family.startswith("literal-") and not has_nat:
+            continue
+        for arrangement in CACHE_ARRANGEMENTS:
+            yield Mutation(
+                "cache-confusion", f"{family}-{arrangement}",
+                "guaranteed-accept" if arrangement == "control" else "guaranteed-reject",
+                last, (), "thm", arrangement, f"a cached result must not forget {forgotten}",
+                rewrite=Rewrite("append-cache-confusion", last, (), (family, arrangement)),
+            )
+
+
 def metamorphic_beta(document: Document) -> Iterable[Mutation]:
     """Wrap declaration values in an identity application.
 
@@ -2366,6 +2387,12 @@ CAMPAIGNS: dict[str, Campaign] = {
         ("letTypeMismatch", "thmTypeIsNotProp", "undefined universe parameter", "positivity", "field universe bound",
          "recursor names", "large elimination"),
         single_fault,
+    ),
+    "cache-confusion": Campaign(
+        "cache-confusion", "guaranteed-reject",
+        "Follow a valid theorem by a false one whose proof shares its body in another context.",
+        ("inference and conversion caches", "literal interning"),
+        cache_confusion,
     ),
     "literal-arith": Campaign(
         "literal-arith", "guaranteed-accept",
