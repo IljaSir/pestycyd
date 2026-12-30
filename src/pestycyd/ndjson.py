@@ -23,6 +23,16 @@ def _tree_copy(value: object) -> object:
     return json.loads(json.dumps(value))
 
 
+def format_version(document: "Document") -> tuple[int, ...]:
+    """The export format a document declares, ``(0,)`` if it declares none."""
+    for line in document.lines[:1]:
+        meta = line.get("meta")
+        if isinstance(meta, dict):
+            text = str(meta.get("format", {}).get("version", "0"))
+            return tuple(int(part) for part in re.findall(r"\d+", text)[:3]) or (0,)
+    return (0,)
+
+
 def _tuple(value: object) -> tuple[object, ...]:
     """A JSON list back as the (nested) tuple it was stored from."""
     if isinstance(value, list):

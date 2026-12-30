@@ -2,7 +2,7 @@ import random
 import unittest
 
 from pestycyd.indgen import Generated
-from pestycyd.propgen import SORTS, TWIN, Family
+from pestycyd.propgen import SORTS, TWIN, Family, needs_lift
 
 
 class PropgenTests(unittest.TestCase):
@@ -11,11 +11,17 @@ class PropgenTests(unittest.TestCase):
         for number in range(80):
             family = Family(rng, f"P{number}")
             text = family.source()
-            self.assertIn("set_option bootstrap.inductiveCheckResultingUniverse false", text)
+            option = "set_option bootstrap.inductiveCheckResultingUniverse false"
+            self.assertNotIn(option, text)
+            self.assertIn(option, family.source(lift=True))
             self.assertIn(family.sort, SORTS)
             self.assertEqual("mutual" in text, family.mutual)
             for t in family.types:
                 self.assertIn(f"inductive {t}", text)
+
+    def test_only_lean_before_4_38_needs_the_option(self) -> None:
+        self.assertTrue(needs_lift("Lean (version 4.35.0, arm64-apple-darwin, Release)"))
+        self.assertFalse(needs_lift("Lean (version 4.38.0-rc1, arm64-apple-darwin, Release)"))
 
     def test_mutual_blocks_take_parameters_through_variable(self) -> None:
         rng = random.Random(3)

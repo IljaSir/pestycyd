@@ -49,6 +49,11 @@ uv run pestycyd --config pestycyd.toml bench bench/scenarios.toml \
   --report bench-report.json
 ```
 
+Lean 4.38 writes export format 3.2.0, and its official kernel refuses older
+inductive blocks. Use `corpus/lean-4.38/` as seeds for it, and `corpus/good/`
+for checkers that read only format 3.1. `tools/upgrade_corpus.py` converts
+other files.
+
 `uv.lock` is committed; normal development and CI use `uv run --locked ...`.
 `minimize` preserves lean4export's continuous name, level, and expression
 back-reference tables by default, so a semantic disagreement cannot collapse
@@ -299,9 +304,10 @@ mutual block with one non-recursive member panics nanobruijn.
 live in `Prop` or in a sort that is zero only for some universes
 (`Sort u`, `Sort (imax u v)`, `Sort (max u v)`, …), with proof, data,
 equation and recursive fields, `Bool`/`Nat`/`Prop`/universe-valued indices,
-and mutual blocks. Lean's elaborator refuses `Sort u` families, so the
-generated modules set `bootstrap.inductiveCheckResultingUniverse false` and
-leave the decision to the kernel. Every checker must derive the recursor
+and mutual blocks. Lean's elaborator refused `Sort u` families before 4.38,
+so for an older Lean the generated modules set
+`bootstrap.inductiveCheckResultingUniverse false` and leave the decision to
+the kernel. Every checker must derive the recursor
 Lean exported; there is no theorem and no `rejects/`. With `--forged`, each
 single family is also declared a second time, renamed and in a sort that is
 never zero, so Lean derives a large recursor for the twin and elaborates
