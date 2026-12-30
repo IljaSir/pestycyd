@@ -181,6 +181,23 @@ crashes and runner errors when the purpose of mutation is to repair an almost
 working historical input. `--behavior-feedback` lets normalized outcome changes
 grow a release-only corpus when no instrumented checker is available.
 
+`--seed-policy invalid` declares every seed invalid, for example a false equation
+"proved" by `Eq.refl`. A seed is used if some kernel rejects it, none accepts it, and
+none crashes or times out. It must also be canonical and well formed (canonical JSON,
+dense table identifiers, only backward table references, no repeated records), because
+renumbering or moving records could otherwise repair the fault. Four campaigns keep an
+invalid input invalid: beta and let wrapping, unsharing, and reordering. Under this
+policy their mutations carry `guaranteed-reject`, also after a `guaranteed-reject`
+fault mutation. A kernel's acceptance of such a child is therefore a soundness finding.
+All other mutations are differential, as under `consensus`. Eta expansion, the
+`metamorphic-delta` steps and renaming (`metamorphic-rename`, `namespace-shuffle`) are
+among them, because each can make an invalid input valid: a loose bound variable can
+land under the new binder, a use can come before its definition, hints can be
+malformed, a theorem's type can fail to be a proposition, and a name can clash with
+one the kernel derives, such as `Foo.rec`. The declaration is the user's: if the
+rejecting kernels were wrong about a seed, acceptances of its mutants would look like
+findings.
+
 `--protect-final-goal` freezes the last theorem declaration and the expression
 graph of its type while mutations continue attacking the environment it relies
 on. Initial mutations are scheduled round-robin across seeds, so one large

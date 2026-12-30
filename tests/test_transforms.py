@@ -595,6 +595,20 @@ class TransformTests(unittest.TestCase):
             "differential",
         )
 
+    def test_guaranteed_reject_survives_only_invalidity_preserving_steps(self) -> None:
+        self.assertEqual(
+            _compose_lineage_oracle("guaranteed-reject", "guaranteed-accept", True),
+            "guaranteed-reject",
+        )
+        self.assertEqual(
+            _compose_lineage_oracle("guaranteed-reject", "guaranteed-accept"),
+            "differential",
+        )
+        self.assertEqual(
+            _compose_lineage_oracle("differential", "guaranteed-accept", True),
+            "differential",
+        )
+
     def test_wrappers_skip_unsafe_declarations(self) -> None:
         document = Document(
             (

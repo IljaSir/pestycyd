@@ -24,10 +24,10 @@ from . import indgen, nestgen, propgen
 from .generators import app_spine, con_k_params, deep_binder
 from .locate import declarations, first_refusal, prefix
 from .minimize import ddmin, well_formed_export
-from .ndjson import Document, Mutation, files
+from .ndjson import Document, Mutation, RawLine, files
 from .outcomes import Outcome
 from .recheck import load_sidecar, prepare as prepare_recheck
-from .rewrite import canonical_false_theorem, canonicalize, prelude_lines, renumber
+from .rewrite import canonical_false_theorem, canonicalize, prelude_lines, renumber, share
 from .runner import run_matrix, run_probe
 from .store import FindingStore, atomic_text
 from .triage import REFERENCE_KERNEL, lineage_ancestry, load_triage, mutation_sites, triage, triage_metadata
@@ -130,6 +130,9 @@ def seed_is_eligible(policy: str, results: dict[str, Outcome]) -> bool:
         return not severe.intersection(values)
     if policy == "all":
         return True
+    if policy == "invalid":
+        # No kernel may accept a seed declared invalid; declining it is no verdict.
+        return "reject" in values and "accept" not in values and not severe.intersection(values)
     raise ValueError(f"unknown seed policy: {policy}")
 
 
@@ -385,18 +388,60 @@ def operator_balanced(mutations: list[Mutation], rng: random.Random) -> list[Mut
     return ordered
 
 
-def _compose_lineage_oracle(parent_oracle: str, mutation_oracle: str) -> str:
+# Mutations that keep an invalid input invalid: they wrap a value without moving it
+# under a binder, change only sharing, or swap independent declarations.  Left out:
+# eta expansion (puts the value under a binder without shifting a loose bound
+# variable), the metamorphic-delta steps (a use before its definition, malformed
+# hints, a theorem whose type is not a proposition), and renaming (metamorphic-rename,
+# namespace-shuffle: a declaration whose name clashes with one the kernel derives,
+# such as Foo.rec, becomes valid under a fresh name).  Renumbering, merging records
+# and moving declarations can also repair a file-level fault, so the "invalid" policy
+# admits only seeds that are already canonical and well formed.
+INVALIDITY_PRESERVING_CAMPAIGNS = frozenset({
+    "metamorphic-beta",
+    "metamorphic-let",
+    "expression-unsharing",
+    "declaration-reordering",
+})
+
+
+def preserves_invalidity(mutation: Mutation) -> bool:
+    """True when the mutation keeps an invalid input invalid."""
+    return mutation.campaign in INVALIDITY_PRESERVING_CAMPAIGNS
+
+
+def is_canonical(document: Document, text: str) -> bool:
+    """True when no mutation's renumbering, merging or reordering can change the file's form.
+
+    ``text`` is the file as read: it must be exactly the canonical rendering, every
+    reference must point back, and merging equal records must change nothing.
+    """
+    if any(isinstance(line, RawLine) for line in document.lines):
+        return False
+    if document.render() != text or not well_formed_export(text.splitlines()):
+        return False
+    shared = share(document)
+    return shared is not None and shared.lines == document.lines
+
+
+def _compose_lineage_oracle(
+    parent_oracle: str, mutation_oracle: str, keeps_invalid: bool = False
+) -> str:
     """Oracle of a child document, given the parent's and the mutation's.
 
     A chain of validity-preserving transforms is itself validity
     preserving, so ``guaranteed-accept`` survives composition with
-    another ``guaranteed-accept`` step; anything else is differential.
+    another ``guaranteed-accept`` step.  Under the ``invalid`` seed policy,
+    ``guaranteed-reject`` likewise survives a step that keeps an invalid
+    input invalid (``keeps_invalid``).  Anything else is differential.
     """
     if (
         parent_oracle == "guaranteed-accept"
         and mutation_oracle == "guaranteed-accept"
     ):
         return "guaranteed-accept"
+    if parent_oracle == "guaranteed-reject" and keeps_invalid:
+        return "guaranteed-reject"
     return "differential"
 
 
@@ -479,6 +524,13 @@ def run_hunt(
             say(f"SKIP {path}: {failure}")
             continue
         seen_inputs.add(hashlib.sha256(document.render().encode()).hexdigest())
+        if params.seed_policy == "invalid" and not is_canonical(document, Path(path).read_text()):
+            say(
+                f"SKIP {path}: the invalid policy needs a canonical, well-formed seed "
+                "(canonical JSON, dense identifiers, only backward table references, "
+                "no repeated records), so that no mutation can repair its fault"
+            )
+            continue
         baseline = run_matrix(kernels, path, params.workers)
         if not seed_is_eligible(params.seed_policy, baseline):
             say(
@@ -542,6 +594,9 @@ def run_hunt(
     # inputs some kernel already rejects, so the guaranteed-accept oracle
     # would flag pre-existing rejections as completeness findings.
     sound_accept_oracle = params.seed_policy == "accepted"
+    # Under the "invalid" policy every seed is known to be invalid, so a mutation that
+    # preserves meaning keeps the child invalid: an acceptance is a soundness finding.
+    invalid_seeds = params.seed_policy == "invalid"
     with tempfile.TemporaryDirectory(prefix="pestycyd-hunt-") as directory:
         candidate = Path(directory) / "candidate.ndjson"
         while queue and (params.iterations is None or attempts < params.iterations):
@@ -561,12 +616,15 @@ def run_hunt(
                 seed_matches_finding,
                 parent_oracle,
             ) = queue.popleft()
+            keeps_invalid = invalid_seeds and preserves_invalidity(original)
             if depth == 1:
                 oracle = original.oracle
                 if oracle == "guaranteed-accept" and not sound_accept_oracle:
                     oracle = "differential"
+                if keeps_invalid:
+                    oracle = "guaranteed-reject"
             else:
-                oracle = _compose_lineage_oracle(parent_oracle, original.oracle)
+                oracle = _compose_lineage_oracle(parent_oracle, original.oracle, keeps_invalid)
             mutation = original if oracle == original.oracle else dataclasses.replace(original, oracle=oracle)
             try:
                 child = document.mutated(mutation)
@@ -1302,12 +1360,14 @@ def parser() -> argparse.ArgumentParser:
     command.add_argument("--seed", type=int, default=0)
     command.add_argument(
         "--seed-policy",
-        choices=("accepted", "consensus", "any", "all"),
+        choices=("accepted", "consensus", "any", "all", "invalid"),
         default="accepted",
         help=(
             "accepted requires every kernel to accept; consensus also permits unanimous "
             "rejection; any permits non-fatal disagreement; all also permits crash/error "
-            "seeds for repair-oriented mutation"
+            "seeds for repair-oriented mutation; invalid declares every seed invalid "
+            "(some kernel rejects it, none accepts, and it is canonical), so mutations "
+            "that keep it invalid are guaranteed-reject"
         ),
     )
     command.add_argument(
