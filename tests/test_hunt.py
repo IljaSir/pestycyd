@@ -13,13 +13,14 @@ from pestycyd.cli import (
     HuntParams,
     feedback_features,
     hunt,
+    is_canonical,
     is_interesting,
     matches_expectations,
     run_hunt,
     seed_is_eligible,
 )
 from pestycyd.config import Config, FeedbackSpec, KernelSpec
-from pestycyd.ndjson import Mutation
+from pestycyd.ndjson import Document, Mutation
 from pestycyd.outcomes import Outcome
 
 
@@ -283,6 +284,61 @@ class HuntTests(unittest.TestCase):
             self._children_labels("flat")
         self.assertEqual(balanced.call_count, 0)
 
+    def _depths_with_parent_policy(self, parent_policy: str) -> list[int]:
+        """Depths reached when every input is rejected but adds coverage."""
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            seed = root / "seed.ndjson"
+            seed.write_text('{"idx":2}\n')
+            script = (
+                "from pathlib import Path; import hashlib, sys; "
+                "data=Path(sys.argv[1]).read_bytes(); "
+                "Path(sys.argv[2]).write_text(hashlib.sha256(data).hexdigest()); "
+                "print('rejected'); sys.exit(1)"
+            )
+            kernel = KernelSpec(
+                name="instrumented",
+                command=(sys.executable, "-c", script, "{file}", "{run_dir}/trace"),
+                cwd=root,
+                timeout=5.0,
+                verdict="required",
+                feedback=FeedbackSpec(format="lines", path="{run_dir}/trace", required=True),
+            )
+            state = root / "state"
+            config = Config(path=root / "pestycyd.toml", state=state, kernels=(kernel,))
+            args = argparse.Namespace(
+                paths=[str(seed)],
+                campaign=["metadata-boundaries"],
+                seed=7,
+                state=None,
+                workers=None,
+                iterations=2,
+                max_depth=2,
+                max_children=32,
+                seed_policy="all",
+                semantic_only=False,
+                behavior_feedback=False,
+                feedback_depth_first=True,
+                parent_policy=parent_policy,
+                protect_final_goal=False,
+                finding_expect=[],
+                verbose=False,
+            )
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                hunt(config, (kernel,), args)
+            runs = [
+                __import__("json").loads(line)
+                for line in (state / "runs.jsonl").read_text().splitlines()
+            ]
+        return [run["depth"] for run in runs]
+
+    def test_parent_policy_all_mutates_rejected_inputs(self) -> None:
+        self.assertEqual(self._depths_with_parent_policy("all"), [1, 2])
+
+    def test_parent_policy_accepted_skips_children_of_rejected_inputs(self) -> None:
+        self.assertEqual(self._depths_with_parent_policy("accepted"), [1, 1])
+
     def test_guaranteed_accept_oracle_needs_accepted_seeds(self) -> None:
         """guaranteed-accept must not fire on seeds a kernel already rejects.
 
@@ -328,6 +384,116 @@ class HuntTests(unittest.TestCase):
 
         self.assertEqual(result, 0)
         self.assertEqual(list((state / "findings").glob("*.ndjson")), [])
+
+    def _hunt_on_rejected_seed(
+        self, campaign: str, seed_policy: str, extra: str = "", pi_type: bool = False
+    ) -> list[str]:
+        """Hunt from a seed the only kernel rejects; the kernel accepts every other file."""
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            seed = root / "seed.ndjson"
+            # The value is a loose bound variable, so the seed is invalid.  With
+            # pi_type, its type is Prop -> Prop and eta expansion applies.
+            type_line = '{"forallE":{"binderInfo":"default","body":0,"name":0,"type":0},"ie":2}\n'
+            seed.write_text(
+                '{"meta":{}}\n'
+                '{"ie":0,"sort":0}\n'
+                '{"ie":1,"bvar":0}\n' + (type_line if pi_type else "") + extra +
+                '{"thm":{"all":[],"levelParams":[],"name":0,"type":%d,"value":1}}\n'
+                % (2 if pi_type else 0)
+            )
+            script = (
+                "from pathlib import Path; import sys; "
+                f"seed=Path({str(seed)!r}).read_bytes(); "
+                "same=Path(sys.argv[1]).read_bytes()==seed; "
+                "print('rejected' if same else 'accepted'); raise SystemExit(1 if same else 0)"
+            )
+            kernel = KernelSpec(
+                name="target",
+                command=(sys.executable, "-c", script, "{file}"),
+                cwd=root,
+                timeout=5.0,
+                verdict="required",
+            )
+            state = root / "state"
+            config = Config(path=root / "pestycyd.toml", state=state, kernels=(kernel,))
+            args = argparse.Namespace(
+                paths=[str(seed)],
+                campaign=[campaign],
+                seed=3,
+                state=None,
+                workers=None,
+                iterations=2,
+                max_depth=1,
+                max_children=32,
+                seed_policy=seed_policy,
+                semantic_only=True,
+                verbose=False,
+            )
+            with contextlib.redirect_stdout(io.StringIO()):
+                hunt(config, (kernel,), args)
+            return [path.name for path in (state / "findings").glob("*.ndjson")]
+
+    def test_invalid_seed_policy_flags_accepted_meaning_preserving_mutant(self) -> None:
+        # The seed is declared invalid, and beta wrapping keeps it invalid, so the
+        # kernel's acceptance of the mutant is a soundness finding.
+        self.assertTrue(self._hunt_on_rejected_seed("metamorphic-beta", "invalid"))
+
+    def test_consensus_policy_does_not_flag_the_same_mutant(self) -> None:
+        # Without the declaration, a rejected seed says nothing about the mutant.
+        self.assertEqual(self._hunt_on_rejected_seed("metamorphic-beta", "consensus"), [])
+
+    def test_invalid_seed_policy_keeps_unsafe_steps_differential(self) -> None:
+        # Eta expansion and the metamorphic-delta steps (here: retagging the
+        # theorem as a definition) can make an invalid input valid, so accepting
+        # their result is no finding.
+        self.assertEqual(self._hunt_on_rejected_seed("metamorphic-delta", "invalid"), [])
+        self.assertEqual(
+            self._hunt_on_rejected_seed("metamorphic-eta", "invalid", pi_type=True), []
+        )
+
+    def test_invalid_seed_policy_skips_a_seed_mutations_could_repair(self) -> None:
+        # A repeated record disappears when a mutation renumbers the file, which
+        # could repair the very fault that made the seed invalid.
+        extra = '{"ie":2,"sort":0}\n'
+        self.assertEqual(
+            self._hunt_on_rejected_seed("metamorphic-beta", "invalid", extra), []
+        )
+
+    def test_canonical_seed_has_one_form_mutations_cannot_change(self) -> None:
+        good = (
+            '{"meta":{}}\n'
+            '{"ie":0,"sort":0}\n'
+            '{"ie":1,"bvar":0}\n'
+            '{"thm":{"all":[],"levelParams":[],"name":0,"type":0,"value":1}}\n'
+        )
+        # A forward reference: reordering or unsharing could move the record in front.
+        forward = good.replace('{"ie":1,"bvar":0}\n', "") + '{"ie":1,"bvar":0}\n'
+        # A duplicate key is kept as a raw line, which renumbering rewrites.
+        raw = good.replace('{"ie":0,"sort":0}', '{"ie":0,"sort":0,"sort":0}')
+        # A repeated record disappears when records are merged.
+        repeated = good.replace('{"ie":1,"bvar":0}\n', '{"ie":1,"bvar":0}\n{"ie":2,"sort":0}\n')
+        # Non-canonical JSON and blank lines disappear when a mutation renders the file.
+        spaced = good.replace('{"ie":0,"sort":0}', '{"ie": 0, "sort": 0}')
+        blank = good + "\n"
+        cases = (
+            (good, True), (forward, False), (raw, False), (repeated, False),
+            (spaced, False), (blank, False),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            for text, expected in cases:
+                path = Path(directory) / "seed.ndjson"
+                path.write_text(text)
+                self.assertEqual(is_canonical(Document.load(path), text), expected, text)
+
+    def test_invalid_seed_policy_needs_a_rejection_and_no_acceptance(self) -> None:
+        reject = Outcome("reject", 0.1, 1, "reject", "", "")
+        accept = Outcome("accept", 0.1, 0, "accept", "", "")
+        decline = Outcome("decline", 0.1, 2, "decline", "", "")
+        self.assertTrue(seed_is_eligible("invalid", {"a": reject, "b": reject}))
+        self.assertTrue(seed_is_eligible("invalid", {"a": reject, "b": decline}))
+        self.assertFalse(seed_is_eligible("invalid", {"a": reject, "b": accept}))
+        self.assertFalse(seed_is_eligible("invalid", {"a": decline}))
 
     def test_budget_seconds_stops_the_hunt(self) -> None:
         with tempfile.TemporaryDirectory() as raw:

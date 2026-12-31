@@ -130,6 +130,37 @@ expected = ["reject"]
 labels = ["extra-recursor"]
 
 [[rule]]
+id = "unused-unsafe-or-partial-con"
+why = """After single-fault/unsafe-in-safe, partial-in-safe or unsafe-loop-theorem,
+later mutations can cut the safe declaration that used the restricted constant.
+The reference replay skips unsafe and partial constants (Lean's
+src/Lean/Replay.lean drops them before checking), so it accepts: a safe
+declaration that still used one would fail there as an unknown constant. con-*
+decline every unsafe or partial definition. A difference of scope."""
+kernels = ["con-*"]
+status = ["decline"]
+expected = ["accept"]
+ancestors = ["single-fault/unsafe-in-safe", "single-fault/partial-in-safe", "single-fault/unsafe-loop-theorem"]
+output = '^declined: definition with safety "(partial|unsafe)"'
+
+[[rule]]
+id = "unused-unsafe-or-partial-gruszka"
+why = """As unused-unsafe-or-partial-con, when the later mutations also broke the
+restricted constant's own body. Gruszka checks unsafe and partial bodies and
+rejects the broken one. The reference never looks at it. The rule matches only
+an error inside pestycydRestricted itself, so a safe declaration that still uses
+it (Gruszka: "safe declaration must not use partial declaration") stays
+unexplained. Gruszka stops at its first error, so a broken body can still mask
+such a use. However, the reference then rejects the use as an unknown constant,
+so the expected verdict is reject, which the rule excludes. A reference that
+wrongly accepted such a use would stay hidden only behind a broken body."""
+kernels = ["gruszka*"]
+status = ["reject"]
+expected = ["accept"]
+ancestors = ["single-fault/unsafe-in-safe", "single-fault/partial-in-safe", "single-fault/unsafe-loop-theorem"]
+output = '^rejected: pestycydRestricted:'
+
+[[rule]]
 id = "con-derived-recursor-rules"
 why = """con-leche/con-ron derive recursor rules and ignore serialized
 rules[] entirely (a rhs pointing at Sort still accepts)."""

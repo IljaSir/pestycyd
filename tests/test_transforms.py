@@ -13,9 +13,14 @@ from pestycyd.transforms import (
     ZERO_DISGUISES,
     append_field_inductive,
     append_prop_impostor,
+    CACHE_CONFUSIONS,
+    FORGED_RECURSORS,
+    append_cache_confusion,
+    append_forged_recursor,
     append_index_elimination,
     append_safety_fault,
     append_undeclared_inductive,
+    SharingIndex,
     clonable_value,
     rename_safe,
     swap_independent_declarations,
@@ -114,7 +119,7 @@ class TransformTests(unittest.TestCase):
             {
                 "let-ill-typed-def", "theorem-of-type", "undeclared-universe", "non-positive",
                 "field-too-large", "large-elimination-two-ctors", "large-elimination-data-field",
-                "undeclared-universe-inductive-type", "undeclared-universe-inductive-ctor",
+                *(f"forged-recursor-{variant}" for variant in FORGED_RECURSORS), "undeclared-universe-inductive-type", "undeclared-universe-inductive-ctor",
                 "unsafe-in-safe", "unsafe-loop-theorem", "partial-in-safe", "opaque-unfolded",
                 "large-elimination-field-inside-index",
             },
@@ -152,6 +157,74 @@ class TransformTests(unittest.TestCase):
             (ctor,) = block["ctors"]
             self.assertEqual(rec["rules"], [{"ctor": ctor["name"], "nfields": 1, "rhs": rec["rules"][0]["rhs"]}])
             self.assertEqual(block["types"][0]["isRec"], fault == "non-positive")
+
+    def test_appended_types_follow_the_format_of_the_document(self) -> None:
+        def block(version: str, build) -> dict:  # type: ignore[no-untyped-def,type-arg]
+            meta = {"meta": {"format": {"version": version}}}
+            changed = build(Document((meta, *self.document.lines[1:])))
+            return next(line["inductive"] for line in reversed(changed.lines) if "inductive" in line)
+
+        flags = {"isImpredicative", "isK", "hasProjections", "hasEta", "hasLargeElim"}
+        for build in (
+            lambda d: append_field_inductive(d, "control"),
+            lambda d: append_undeclared_inductive(d, "type", True),
+            lambda d: append_undeclared_inductive(d, "ctor", True),
+            append_index_elimination,
+        ):
+            old, new = block("3.1.0", build), block("3.2.0", build)
+            self.assertIn("isReflexive", old["types"][0])
+            self.assertFalse(flags & set(old["types"][0]))
+            self.assertNotIn("isReflexive", new["types"][0])
+            self.assertLessEqual(flags, set(new["types"][0]))
+        # An impredicative proposition has no reduction rules in Lean 4.38.
+        ctor = lambda d: append_undeclared_inductive(d, "ctor", True)
+        self.assertEqual(len(block("3.1.0", ctor)["recs"][0]["rules"]), 1)
+        self.assertEqual(block("3.2.0", ctor)["recs"][0]["rules"], [])
+
+    def test_forged_recursor_is_the_only_fault_of_its_block(self) -> None:
+        new_format = Document(({"meta": {"format": {"version": "3.2.0"}}}, *self.document.lines[1:]))
+        for document, small in ((self.document, False), (new_format, True)):
+            for variant in (*FORGED_RECURSORS, "single-control", "mutual-control"):
+                with self.subTest(variant=variant, small=small):
+                    changed = append_forged_recursor(document, variant)
+                    self.assert_well_formed(changed)
+                    block = next(line["inductive"] for line in reversed(changed.lines) if "inductive" in line)
+                    table, minors = expr_table(changed), []
+                    for rec in block["recs"]:
+                        binders, body = 0, rec["type"]
+                        while "forallE" in table[body]:
+                            binders, body = binders + 1, table[body]["forallE"]["body"]
+                        minors.append(binders - rec["numMotives"] - 1)
+                    count, control = len(block["types"]), variant.endswith("control")
+                    self.assertEqual(minors[0], count if control else int(variant.endswith("missing-minor")))
+                    self.assertEqual(minors[1:], [count] * (count - 1))
+                    self.assertEqual(minors[0] != block["recs"][0]["numMinors"], variant.endswith("hidden"))
+                    self.assertEqual([bool(rec["rules"]) for rec in block["recs"]],
+                                     [not small and (control or index > 0) for index in range(count)])
+                    self.assertEqual("thm" in changed.lines[-1], not control)
+
+    def test_cache_confusions_share_the_body_of_a_valid_and_a_false_proof(self) -> None:
+        from pathlib import Path
+
+        nat = Document.load(Path(__file__).resolve().parents[1] / "corpus/lean-4.38/eta-pp.ndjson")
+        before = sum("thm" in line for line in nat.lines)
+        for family in CACHE_CONFUSIONS:
+            for arrangement, theorems in (("once", 2), ("often", 65), ("inside", 1), ("alone", 1), ("control", 1)):
+                with self.subTest(family=family, arrangement=arrangement):
+                    changed = append_cache_confusion(nat, family, arrangement)
+                    self.assert_well_formed(changed)
+                    added = [line["thm"] for line in changed.lines if "thm" in line][before:]
+                    self.assertEqual(len(added), theorems)
+                    if arrangement != "once":
+                        continue
+                    table, bodies = expr_table(changed), []
+                    for theorem in added:
+                        body = theorem["value"]
+                        while "lam" in table[body]:
+                            body = table[body]["lam"]["body"]
+                        bodies.append(table[body]["letE"]["body"] if "letE" in table[body] else body)
+                    self.assertNotEqual(added[0]["type"], added[1]["type"])
+                    self.assertEqual(bodies[0] == bodies[1], not family.startswith("literal-"))
 
     def test_undeclared_inductive_binds_its_universe_only_in_the_control(self) -> None:
         for site in UNDECLARED_INDUCTIVE_SITES:
@@ -442,6 +515,62 @@ class TransformTests(unittest.TestCase):
         self.assertFalse(clonable_value(document, 5, ("def",)))
         self.assertEqual(list(CAMPAIGNS["expression-unsharing"].generate(document)), [])
 
+    def test_sharing_index_gives_the_same_answers_as_the_document_scan(self) -> None:
+        # A shared lambda (3), an application of it (4), a declaration whose value
+        # shares only a leaf with the others (5), and one that reuses the
+        # application (6).
+        document = Document(
+            (
+                META,
+                {"in": 1, "str": {"pre": 0, "str": "A"}},
+                {"in": 2, "str": {"pre": 0, "str": "B"}},
+                {"in": 3, "str": {"pre": 0, "str": "C"}},
+                {"in": 4, "str": {"pre": 0, "str": "D"}},
+                {"ie": 0, "sort": 0},
+                {"ie": 1, "bvar": 0},
+                {"ie": 2, "bvar": 7},
+                {"ie": 3, "lam": {"binderInfo": "default", "body": 1, "name": 1, "type": 0}},
+                {"ie": 4, "app": {"arg": 3, "fn": 3}},
+                {"ie": 5, "lam": {"binderInfo": "default", "body": 2, "name": 1, "type": 0}},
+                def_line(1, 0, 3),
+                def_line(2, 0, 4),
+                def_line(3, 0, 5),
+                def_line(4, 0, 4),
+            )
+        )
+        index = SharingIndex.of(document)
+        answers = []
+        for line_no in range(11, 15):
+            scanned = clonable_value(document, line_no, ("def",))
+            self.assertEqual(clonable_value(document, line_no, ("def",), index), scanned, line_no)
+            answers.append(scanned)
+        # Both kinds of answer occur, so the comparison is not vacuous.
+        self.assertEqual(answers, [True, True, False, True])
+        # References from inside the value's own DAG do not count, and neither do
+        # records repeated under the same id.
+        private = Document(
+            (
+                META,
+                {"in": 1, "str": {"pre": 0, "str": "A"}},
+                {"ie": 0, "sort": 0},
+                {"ie": 1, "bvar": 0},
+                {"ie": 2, "lam": {"binderInfo": "default", "body": 1, "name": 1, "type": 0}},
+                {"ie": 3, "app": {"arg": 2, "fn": 2}},
+                {"ie": 3, "app": {"arg": 2, "fn": 2}},
+                def_line(1, 0, 3),
+            )
+        )
+        private_index = SharingIndex.of(private)
+        self.assertFalse(clonable_value(private, 7, ("def",)))
+        self.assertFalse(clonable_value(private, 7, ("def",), private_index))
+        # Reordering reads the same expression table from the index.
+        for line_no in range(11, 15):
+            self.assertEqual(
+                swap_independent_declarations(document, line_no, index),
+                swap_independent_declarations(document, line_no),
+                line_no,
+            )
+
     def test_reordering_moves_declaration_after_next(self) -> None:
         document = Document(
             (
@@ -592,6 +721,20 @@ class TransformTests(unittest.TestCase):
         )
         self.assertEqual(
             _compose_lineage_oracle("differential", "guaranteed-accept"),
+            "differential",
+        )
+
+    def test_guaranteed_reject_survives_only_invalidity_preserving_steps(self) -> None:
+        self.assertEqual(
+            _compose_lineage_oracle("guaranteed-reject", "guaranteed-accept", True),
+            "guaranteed-reject",
+        )
+        self.assertEqual(
+            _compose_lineage_oracle("guaranteed-reject", "guaranteed-accept"),
+            "differential",
+        )
+        self.assertEqual(
+            _compose_lineage_oracle("differential", "guaranteed-accept", True),
             "differential",
         )
 

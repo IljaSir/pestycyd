@@ -11,9 +11,10 @@ from .parser_strictness import parser_strictness
 from .rewrite import TRUSTED_PRELUDE, _declared, _name_strings, prelude_lines
 from .transforms import (
     NONZERO_IMPOSTORS,
-    SAFETY_FAULTS,
+    CACHE_ARRANGEMENTS, CACHE_CONFUSIONS, FORGED_RECURSORS, SAFETY_FAULTS,
     SENSITIVE_NAME_ROOTS,
     ZERO_DISGUISES,
+    SharingIndex,
     clonable_value,
     rename_safe,
     sort_valued_telescope,
@@ -1825,6 +1826,13 @@ def single_fault(document: Document) -> Iterable[Mutation]:
         "a proposition's data fields must be literal indices for large elimination",
         rewrite=Rewrite("append-index-elimination", len(lines) - 1),
     )
+    for variant in FORGED_RECURSORS:
+        yield Mutation(
+            "single-fault", f"forged-recursor-{variant}", "guaranteed-reject",
+            len(lines) - 1, (), "inductive", variant,
+            "a recursor's type must be the one its block generates",
+            rewrite=Rewrite("append-forged-recursor", len(lines) - 1, (), (variant,)),
+        )
     for site in ("type", "ctor"):
         yield Mutation(
             "single-fault", f"undeclared-universe-inductive-{site}", "guaranteed-reject",
@@ -1891,6 +1899,27 @@ def literal_arith(document: Document) -> Iterable[Mutation]:
                     "kernel Nat literal extension agrees with arbitrary-precision arithmetic",
                     rewrite=Rewrite("append-literal-equation", last, (), (op, tuple(str(a) for a in args), shown)),
                 )
+
+
+def cache_confusion(document: Document) -> Iterable[Mutation]:
+    """A valid theorem, then a false one whose proof shares its body.
+
+    Checkers that never confuse the two reject on an ordinary type mismatch,
+    so an acceptance points at a cache keyed by too little.
+    """
+    strings = _name_strings(list(document.lines))
+    has_nat = any(strings.get(name) == "Nat" for line in document.lines for name in _declared(line))
+    last = len(document.lines) - 1
+    for family, forgotten in CACHE_CONFUSIONS.items():
+        if family.startswith("literal-") and not has_nat:
+            continue
+        for arrangement in CACHE_ARRANGEMENTS:
+            yield Mutation(
+                "cache-confusion", f"{family}-{arrangement}",
+                "guaranteed-accept" if arrangement == "control" else "guaranteed-reject",
+                last, (), "thm", arrangement, f"a cached result must not forget {forgotten}",
+                rewrite=Rewrite("append-cache-confusion", last, (), (family, arrangement)),
+            )
 
 
 def metamorphic_beta(document: Document) -> Iterable[Mutation]:
@@ -2056,8 +2085,9 @@ def namespace_shuffle(document: Document) -> Iterable[Mutation]:
 
 def expression_unsharing(document: Document) -> Iterable[Mutation]:
     """Clone a shared value DAG into a private, structurally identical copy."""
+    index = SharingIndex.of(document)
     for line_no, kind in _typed_value_declarations(document):
-        if not clonable_value(document, line_no, (kind,)):
+        if not clonable_value(document, line_no, (kind,), index):
             continue
         yield Mutation(
             "expression-unsharing", f"{kind}-private-value-dag", "guaranteed-accept",
@@ -2069,10 +2099,11 @@ def expression_unsharing(document: Document) -> Iterable[Mutation]:
 
 def declaration_reordering(document: Document) -> Iterable[Mutation]:
     """Swap a declaration with the next, name-independent declaration."""
+    index = SharingIndex.of(document)
     for line_no, line in enumerate(document.lines):
         if not _is_declaration(line):
             continue
-        if not swap_independent_declarations(document, line_no):
+        if not swap_independent_declarations(document, line_no, index):
             continue
         yield Mutation(
             "declaration-reordering", "swap-independent-pair", "guaranteed-accept",
@@ -2359,6 +2390,12 @@ CAMPAIGNS: dict[str, Campaign] = {
         ("letTypeMismatch", "thmTypeIsNotProp", "undefined universe parameter", "positivity", "field universe bound",
          "recursor names", "large elimination"),
         single_fault,
+    ),
+    "cache-confusion": Campaign(
+        "cache-confusion", "guaranteed-reject",
+        "Follow a valid theorem by a false one whose proof shares its body in another context.",
+        ("inference and conversion caches", "literal interning"),
+        cache_confusion,
     ),
     "literal-arith": Campaign(
         "literal-arith", "guaranteed-accept",

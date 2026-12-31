@@ -49,6 +49,11 @@ uv run pestycyd --config pestycyd.toml bench bench/scenarios.toml \
   --report bench-report.json
 ```
 
+Lean 4.38 writes export format 3.2.0, and its official kernel refuses older
+inductive blocks. Use `corpus/lean-4.38/` as seeds for it, and `corpus/good/`
+for checkers that read only format 3.1. `tools/upgrade_corpus.py` converts
+other files.
+
 `uv.lock` is committed; normal development and CI use `uv run --locked ...`.
 `minimize` preserves lean4export's continuous name, level, and expression
 back-reference tables by default, so a semantic disagreement cannot collapse
@@ -56,6 +61,10 @@ into an unrelated parser failure. Use `--allow-malformed` only when the parser
 failure itself is the bug being reduced.
 
 ## Configuration
+
+To hunt against the checkers of the Lean Kernel Arena, build them with its
+`lka.py build-checker` and let `tools/arena_config.py` write the config from the
+Arena's own run recipes. It includes only the checkers that built and work.
 
 Copy `pestycyd.example.toml` and use argv arrays: commands never pass through
 a shell. Paths and working directories are relative to the configuration
@@ -181,6 +190,23 @@ crashes and runner errors when the purpose of mutation is to repair an almost
 working historical input. `--behavior-feedback` lets normalized outcome changes
 grow a release-only corpus when no instrumented checker is available.
 
+`--seed-policy invalid` declares every seed invalid, for example a false equation
+"proved" by `Eq.refl`. A seed is used if some kernel rejects it, none accepts it, and
+none crashes or times out. It must also be canonical and well formed (canonical JSON,
+dense table identifiers, only backward table references, no repeated records), because
+renumbering or moving records could otherwise repair the fault. Four campaigns keep an
+invalid input invalid: beta and let wrapping, unsharing, and reordering. Under this
+policy their mutations carry `guaranteed-reject`, also after a `guaranteed-reject`
+fault mutation. A kernel's acceptance of such a child is therefore a soundness finding.
+All other mutations are differential, as under `consensus`. Eta expansion, the
+`metamorphic-delta` steps and renaming (`metamorphic-rename`, `namespace-shuffle`) are
+among them, because each can make an invalid input valid: a loose bound variable can
+land under the new binder, a use can come before its definition, hints can be
+malformed, a theorem's type can fail to be a proposition, and a name can clash with
+one the kernel derives, such as `Foo.rec`. The declaration is the user's: if the
+rejecting kernels were wrong about a seed, acceptances of its mutants would look like
+findings.
+
 `--protect-final-goal` freezes the last theorem declaration and the expression
 graph of its type while mutations continue attacking the environment it relies
 on. Initial mutations are scheduled round-robin across seeds, so one large
@@ -214,6 +240,15 @@ the sidecar as `seed_matched_finding_expectations`.
 `--feedback-depth-first` runs children of a coverage- or behavior-expanding
 input immediately, which is useful for multi-step escalation from a near-miss;
 the default breadth-first schedule remains better for broad corpus discovery.
+`--parent-policy` decides which of those inputs get children, judged like
+`--seed-policy`. The default `all` keeps every one. A kernel stops at the first
+error, so in a broad hunt for accept-side bugs the children of a rejected input
+mostly retest that error. `--parent-policy accepted` instead spends the depth on
+inputs every kernel accepts. It also cuts off what the paragraph above relies
+on: escalation from a near-miss that some kernel rejects, and most growth under
+`--behavior-feedback`, which comes from changed outcomes. A kernel that declines
+a feature counts against `accepted` (and `consensus`), so its inputs get no
+children either.
 `--budget-seconds` stops the loop after a wall-time budget, which keeps large
 campaigns inside a fixed test window.
 
@@ -299,9 +334,10 @@ mutual block with one non-recursive member panics nanobruijn.
 live in `Prop` or in a sort that is zero only for some universes
 (`Sort u`, `Sort (imax u v)`, `Sort (max u v)`, …), with proof, data,
 equation and recursive fields, `Bool`/`Nat`/`Prop`/universe-valued indices,
-and mutual blocks. Lean's elaborator refuses `Sort u` families, so the
-generated modules set `bootstrap.inductiveCheckResultingUniverse false` and
-leave the decision to the kernel. Every checker must derive the recursor
+and mutual blocks. Lean's elaborator refused `Sort u` families before 4.38,
+so for an older Lean the generated modules set
+`bootstrap.inductiveCheckResultingUniverse false` and leave the decision to
+the kernel. Every checker must derive the recursor
 Lean exported; there is no theorem and no `rejects/`. With `--forged`, each
 single family is also declared a second time, renamed and in a sort that is
 never zero, so Lean derives a large recursor for the twin and elaborates
@@ -421,6 +457,32 @@ findings the built-in rules explain 95%; the rest are the cases worth a human.
 Add project-specific rules with `triage = ["my-triage.toml"]` under
 `[defaults]`; those files are tried before the built-in ones. Keep a rule
 narrow (`sites`, `output`, `reference`), because a broad one hides bugs.
+
+Some rules explain a deviation that could also hide a real one. The two
+`omitted-recursor-strictness` rules explain a strict checker rejecting a
+document from which `recs-N-omit` removed a recursor, even when a later
+mutation changed something else. `recheck` tests that explanation:
+
+```sh
+pestycyd recheck --state runs/hunt --report recheck.json
+```
+
+For each stored finding whose lineage removes a recursor, it builds a *twin*:
+the lineage replayed from the seed with every `recs-N-omit` writing the
+recursor list back unchanged, so the twin keeps the recursor. The plain replay
+must reproduce the stored document byte for byte (else *not replayable*), and
+the twin must equal the finding except for the restored recursors (else *not
+twinnable*: a later step such as `recs-0-...` or `extra-recursor` addressed a
+different recursor in the twin, or sharing moved lines). The kernels then run
+on the twin, which is judged like a hunt's mutant, with the last step's oracle,
+`tolerate` and the lenient groups: *cleared* if that is not interesting,
+*explained* if another triage rule covers it, and `DIFFER` otherwise. `--seeds
+DIR` finds seeds by file name when the state was moved. Every kernel that
+judged the stored finding must also judge its twin, else it is *not checked*.
+A twin that no kernel accepts or rejects (all decline, or time out or fail
+where tolerated) is *not checked* too, though the kernels agree on it.
+The command exits non-zero if a finding disagrees, is not checked or cannot be
+replayed; not twinnable findings are listed but leave the exit code alone.
 
 ## Per-declaration verdicts
 

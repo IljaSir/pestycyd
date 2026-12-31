@@ -30,6 +30,23 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+# Up to Lean 4.37 the kernel derives how a type eliminates; from 4.38 on the
+# declaration states it and the kernel checks it, so the strongest statement
+# that the kernel accepts is the one the older kernels would have derived.
+INDUCTIVE_TYPES_DERIVED = r'''def inductiveTypes (name : Name) (type : Expr) (ctors : List Constructor) : List InductiveType :=
+  [{ name, type, ctors }]
+'''
+INDUCTIVE_TYPES_STATED = r'''def inductiveTypes (name : Name) (type : Expr) (ctors : List Constructor) : List InductiveType := Id.run do
+  let mut out := []
+  for hasLargeElim in [true, false] do
+    for hasProjections in [true, false] do
+      for hasEta in [true, false] do
+        for isK in [true, false] do
+          for isImpredicative in [true, false] do
+            out := { name, type, ctors, isImpredicative, isK, hasProjections, hasEta, hasLargeElim } :: out
+  return out.reverse
+'''
+
 LEAN_PRELUDE = r'''import Lean
 open Lean Meta Elab Term Command
 set_option maxRecDepth 100000
@@ -52,6 +69,7 @@ def logError (n : Name) (e : Exception) : MetaM Unit := do
 def levelParamsOf (es : List Expr) : List Name :=
   (es.foldl (fun s e => collectLevelParams s e) {}).params.toList
 
+INDUCTIVE_TYPES
 syntax "try_struct " ident bracketedBinder* " : " term " where " bracketedBinder* : command
 elab_rules : command
   | `(try_struct $n:ident $ps:bracketedBinder* : $s:term where $fs:bracketedBinder*) =>
@@ -69,14 +87,18 @@ elab_rules : command
               let lps := levelParamsOf [indTy, ctorTy]
               let c := Lean.mkConst name (lps.map mkLevelParam)
               let ctorTy := ctorTy.replaceFVar self c
-              let d := Declaration.inductDecl lps pvars.size
-                [{ name, type := indTy, ctors := [{ name := name ++ `mk, type := ctorTy }] }] false
-              try
-                addDecl d
-                logVerdict name "ok"
-              catch e =>
-                logError name e
-                logVerdict name "rej"
+              let ctors : List Constructor := [{ name := name ++ `mk, type := ctorTy }]
+              let mut verdict := "rej"
+              for ty in inductiveTypes name indTy ctors do
+                let env ← getEnv
+                try
+                  addDecl (.inductDecl lps pvars.size [ty] false)
+                  verdict := "ok"
+                  break
+                catch e =>
+                  setEnv env  -- a refused declaration keeps its name taken
+                  logError name e
+              logVerdict name verdict
         pure ()
       catch e =>
         logError name e
@@ -200,7 +222,10 @@ def main() -> None:
         random.seed(a.seed)
         grid = random.sample(grid, min(a.sample, len(grid)))
     a.output.mkdir(parents=True, exist_ok=False)
-    lines, cases = [LEAN_PRELUDE], []
+    version = subprocess.check_output([a.lean, "--version"], text=True)
+    major, minor = map(int, re.search(r"version (\d+)\.(\d+)", version).groups())
+    stated = INDUCTIVE_TYPES_STATED if (major, minor) >= (4, 38) else INDUCTIVE_TYPES_DERIVED
+    lines, cases = [LEAN_PRELUDE.replace("INDUCTIVE_TYPES", stated)], []
     for i, (sort, param, fields) in enumerate(grid):
         more_lines, more_cases = structure_cases(i, sort, param, fields)
         lines += more_lines

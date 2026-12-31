@@ -23,6 +23,23 @@ def _tree_copy(value: object) -> object:
     return json.loads(json.dumps(value))
 
 
+def format_version(document: "Document") -> tuple[int, ...]:
+    """The export format a document declares, ``(0,)`` if it declares none."""
+    for line in document.lines[:1]:
+        meta = line.get("meta")
+        if isinstance(meta, dict):
+            text = str(meta.get("format", {}).get("version", "0"))
+            return tuple(int(part) for part in re.findall(r"\d+", text)[:3]) or (0,)
+    return (0,)
+
+
+def _tuple(value: object) -> tuple[object, ...]:
+    """A JSON list back as the (nested) tuple it was stored from."""
+    if isinstance(value, list):
+        return tuple(_tuple(item) if isinstance(item, list) else item for item in value)
+    return tuple(value)  # type: ignore[arg-type]
+
+
 @dataclass(frozen=True)
 class Edit:
     line: int
@@ -40,6 +57,16 @@ class Edit:
             "delete": self.delete,
         }
 
+    @classmethod
+    def from_json(cls, value: dict[str, object]) -> "Edit":
+        return cls(
+            int(value["line"]) - 1,  # type: ignore[arg-type]
+            _tuple(value["path"]),
+            str(value["field"]),
+            value["value"],
+            bool(value.get("delete", False)),
+        )
+
 
 @dataclass(frozen=True)
 class LineEdit:
@@ -53,6 +80,10 @@ class LineEdit:
             "line": self.line + 1,
             "value": self.value,
         }
+
+    @classmethod
+    def from_json(cls, value: dict[str, object]) -> "LineEdit":
+        return cls(value["kind"], int(value["line"]) - 1, value.get("value"))  # type: ignore[arg-type]
 
 
 @dataclass(frozen=True)
@@ -71,6 +102,15 @@ class Rewrite:
             "path": list(self.path),
             "params": list(self.params),
         }
+
+    @classmethod
+    def from_json(cls, value: dict[str, object]) -> "Rewrite":
+        return cls(
+            str(value["kind"]),
+            int(value["line"]) - 1,  # type: ignore[arg-type]
+            _tuple(value.get("path", [])),
+            _tuple(value.get("params", [])),
+        )
 
 
 @dataclass(frozen=True)
@@ -105,6 +145,27 @@ class Mutation:
             "line_edits": [edit.json() for edit in self.line_edits],
             "rewrite": None if self.rewrite is None else self.rewrite.json(),
         }
+
+    @classmethod
+    def from_json(cls, value: dict[str, object]) -> "Mutation":
+        """The inverse of ``json``: a mutation as stored in a finding's lineage."""
+        end_line = value.get("end_line")
+        rewrite = value.get("rewrite")
+        return cls(
+            str(value["campaign"]),
+            str(value["label"]),
+            value["oracle"],  # type: ignore[arg-type]
+            int(value["line"]) - 1,  # type: ignore[arg-type]
+            _tuple(value["path"]),
+            str(value["field"]),
+            value["value"],
+            str(value["target"]),
+            None if end_line is None else int(end_line) - 1,  # type: ignore[arg-type]
+            tuple(Edit.from_json(edit) for edit in value.get("edits", [])),  # type: ignore[union-attr]
+            bool(value.get("delete", False)),
+            tuple(LineEdit.from_json(edit) for edit in value.get("line_edits", [])),  # type: ignore[union-attr]
+            None if rewrite is None else Rewrite.from_json(rewrite),  # type: ignore[arg-type]
+        )
 
 
 def _dump(line: dict[str, object]) -> str:

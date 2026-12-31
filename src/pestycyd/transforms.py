@@ -11,8 +11,9 @@ that violates them.
 from __future__ import annotations
 
 import copy
+from dataclasses import dataclass
 
-from .ndjson import Document, Rewrite
+from .ndjson import Document, Rewrite, format_version
 from .rewrite import (
     DECLARATION_KINDS,
     FRESH,
@@ -415,17 +416,94 @@ def swap_declarations(document: Document, line_no: int) -> Document:
     return Document(tuple(lines))
 
 
-def clonable_value(document: Document, line_no: int, path: tuple[object, ...]) -> bool:
-    """Whether ``clone_value_dag`` would produce a meaningful, valid result."""
+@dataclass(frozen=True)
+class SharingIndex:
+    """Expression records and their referencing sites, computed once per document.
+
+    ``clonable_value`` asks, for each declaration, whether a composite record of
+    its value DAG is referenced from outside the DAG.  Scanning the whole
+    document for every declaration is quadratic, which takes minutes on exports
+    of 100,000 lines; the index answers the same question from the references
+    of the DAG's own records.
+    """
+
+    table: dict[int, dict[str, object]]
+    lines_of: dict[int, tuple[int, ...]]
+    references: dict[int, tuple[tuple[int, tuple[object, ...], str], ...]]
+
+    @classmethod
+    def of(cls, document: Document) -> "SharingIndex":
+        lines = list(document.lines)
+        table: dict[int, dict[str, object]] = {}
+        lines_of: dict[int, list[int]] = {}
+        references: dict[int, list[tuple[int, tuple[object, ...], str]]] = {}
+        for line_no, line in enumerate(lines):
+            declared = declares_table_id(line)
+            if declared is not None and declared[0] == "ie":
+                table[declared[1]] = line
+                lines_of.setdefault(declared[1], []).append(line_no)
+            for site_path, field in expression_reference_sites(line):
+                owner = _resolve(line, site_path)
+                if owner is None:
+                    continue
+                value = owner.get(field)
+                if isinstance(value, int) and not isinstance(value, bool):
+                    references.setdefault(value, []).append((line_no, site_path, field))
+        return cls(
+            table,
+            {key: tuple(numbers) for key, numbers in lines_of.items()},
+            {key: tuple(sites) for key, sites in references.items()},
+        )
+
+    def shared_outside(
+        self,
+        dag: set[int],
+        anchor_line: int,
+        anchor_path: tuple[object, ...],
+        anchor_field: str,
+    ) -> bool:
+        """Same answer as ``_shared_outside``."""
+        dag_lines = {
+            line_no for identifier in dag for line_no in self.lines_of.get(identifier, ())
+        }
+        for identifier in dag:
+            record = self.table.get(identifier)
+            if record is None or not any(
+                key in record for key in ("app", "lam", "forallE", "letE", "proj", "mdata")
+            ):
+                continue
+            for line_no, site_path, field in self.references.get(identifier, ()):
+                if line_no in dag_lines:
+                    continue
+                if line_no == anchor_line and site_path == anchor_path and field == anchor_field:
+                    continue
+                return True
+        return False
+
+
+def clonable_value(
+    document: Document,
+    line_no: int,
+    path: tuple[object, ...],
+    index: SharingIndex | None = None,
+) -> bool:
+    """Whether ``clone_value_dag`` would produce a meaningful, valid result.
+
+    Pass ``index`` (``SharingIndex.of(document)``) when asking for many
+    declarations of the same document.
+    """
     try:
         lines = list(document.lines)
         declaration = _declaration(lines, line_no, path)
         root = declaration.get("value")
         if not isinstance(root, int) or isinstance(root, bool):
             return False
-        table = _expression_table(lines)
-        dag = _reachable_from(table, root)
-        return len(dag) >= 2 and _shared_outside(lines, dag, line_no, path, "value")
+        if index is None:
+            table = _expression_table(lines)
+            dag = _reachable_from(table, root)
+            return len(dag) >= 2 and _shared_outside(lines, dag, line_no, path, "value")
+        dag = _reachable_from(index.table, root)
+        return len(dag) >= 2 and index.shared_outside(dag, line_no, path, "value")
     except ValueError:
         return False
 
@@ -440,8 +518,13 @@ def next_declaration_line(document: Document, line_no: int) -> int | None:
     )
 
 
-def swap_independent_declarations(document: Document, line_no: int) -> bool:
+def swap_independent_declarations(
+    document: Document, line_no: int, index: SharingIndex | None = None
+) -> bool:
     """Whether ``swap_declarations`` preserves this document's meaning.
+
+    Pass ``index`` (``SharingIndex.of(document)``) when asking for many
+    declarations of the same document, so that its expression table is built once.
 
     The swap is safe exactly when neither declaration — including every
     expression record its type, value, and recursor rules reach —
@@ -466,7 +549,7 @@ def swap_independent_declarations(document: Document, line_no: int) -> bool:
     if other is None:
         return False
 
-    table = _expression_table(lines)
+    table = index.table if index is not None else _expression_table(lines)
 
     def declared(line: dict[str, object]) -> set[int]:
         names: set[int] = set()
@@ -1010,6 +1093,22 @@ def append_safety_fault(document: Document, fault: str, control: bool = False) -
     return Document(tuple(lines))
 
 
+def _type_flags(
+    document: Document, *, impredicative: bool = False, k: bool = False, projections: bool = False,
+    eta: bool = False, large: bool = False,
+) -> dict[str, bool]:
+    """The flags of an appended inductive type, in ``document``'s format.
+
+    Format 3.2.0 (Lean 4.38) drops ``isReflexive`` and adds five flags that
+    the official kernel checks.  A block in the wrong format is refused for
+    its keys, which would hide the fault under test.
+    """
+    if format_version(document) < (3, 2):
+        return {"isReflexive": False}
+    return {"isImpredicative": impredicative, "isK": k, "hasProjections": projections,
+            "hasEta": eta, "hasLargeElim": large}
+
+
 def append_index_elimination(document: Document, control: bool = False) -> Document:
     """Append ``Q : Prop → Prop`` with a large recursor, then use it at ``Type``.
 
@@ -1019,7 +1118,8 @@ def append_index_elimination(document: Document, control: bool = False) -> Docum
     fault is ``mk : (x : Prop) → Q (x → x)``, where ``x`` only occurs
     inside an index, so only the small recursor is derivable and
     ``use := fun a t => Q.rec (fun _ _ => Type) (fun _ => Prop) t`` needs
-    the forged large one.
+    the forged large one.  Lean 4.38 no longer eliminates either one into
+    ``Type``, so with format 3.2.0 ``control`` is invalid as well.
     """
     lines = list(document.lines)
     out = _Appender(lines)
@@ -1049,7 +1149,8 @@ def append_index_elimination(document: Document, control: bool = False) -> Docum
         a_name, prop, out.pi(t_name, out.app(q, b0), out.app(out.app(b3, b1), b0)), implicit=True)), implicit=True)
     rhs = out.lam(motive_name, motive_type, out.lam(mk_name, minor, out.lam(x_name, prop, out.app(b1, b0))))
     lines.append({"inductive": {
-        "types": [{"all": [q_name], "ctors": [mk_name], "isRec": False, "isReflexive": False, "isUnsafe": False,
+        "types": [{"all": [q_name], "ctors": [mk_name], "isRec": False, "isUnsafe": False,
+                   **_type_flags(document, impredicative=True),
                    "levelParams": [], "name": q_name, "numIndices": 1, "numNested": 0, "numParams": 0,
                    "type": q_type}],
         "ctors": [{"cidx": 0, "induct": q_name, "isUnsafe": False, "levelParams": [], "name": mk_name,
@@ -1201,7 +1302,8 @@ def append_field_inductive(document: Document, fault: str) -> Document:
     # fun motive mk a => mk a.
     rhs = out.lam(motive_name, motive_type, out.lam(mk_name, minor, out.lam(a_name, field, out.app(b1, b0))))
     lines.append({"inductive": {
-        "types": [{"all": [i_name], "ctors": [mk_name], "isRec": fault == "non-positive", "isReflexive": False, "isUnsafe": False,
+        "types": [{"all": [i_name], "ctors": [mk_name], "isRec": fault == "non-positive", "isUnsafe": False,
+                   **_type_flags(document, projections=True, eta=fault != "non-positive", large=True),
                    "levelParams": [], "name": i_name, "numIndices": 0, "numNested": 0, "numParams": 0,
                    "type": type_}],
         "ctors": [{"cidx": 0, "induct": i_name, "isUnsafe": False, "levelParams": [], "name": mk_name,
@@ -1262,15 +1364,20 @@ def append_undeclared_inductive(document: Document, site: str, declared: bool = 
         fields, rec_params = 1, params
     # ∀ {motive}, ∀ (mk : minor), ∀ (t : I), motive t.
     rec_type = out.pi(motive_name, motive_type, out.pi(mk_name, minor, out.pi(t_name, i, out.app(b2, b0))), implicit=True)
+    # Lean 4.38 gives an impredicative proposition no reduction rules.
+    impredicative = site == "ctor" and format_version(document) >= (3, 2)
+    rules = [] if impredicative else [{"ctor": mk_name, "nfields": fields, "rhs": rhs}]
     lines.append({"inductive": {
-        "types": [{"all": [i_name], "ctors": [mk_name], "isRec": False, "isReflexive": False, "isUnsafe": False,
+        "types": [{"all": [i_name], "ctors": [mk_name], "isRec": False, "isUnsafe": False,
+                   **(_type_flags(document, projections=True, eta=True, large=True) if site == "type"
+                      else _type_flags(document, impredicative=True)),
                    "levelParams": params, "name": i_name, "numIndices": 0, "numNested": 0, "numParams": 0,
                    "type": i_type}],
         "ctors": [{"cidx": 0, "induct": i_name, "isUnsafe": False, "levelParams": params, "name": mk_name,
                    "numFields": fields, "numParams": 0, "type": ctor_type}],
         "recs": [{"all": [i_name], "isUnsafe": False, "k": False, "levelParams": rec_params, "name": rec_name,
                   "numIndices": 0, "numMinors": 1, "numMotives": 1, "numParams": 0,
-                  "rules": [{"ctor": mk_name, "nfields": fields, "rhs": rhs}], "type": rec_type}],
+                  "rules": rules, "type": rec_type}],
     }})
     return Document(tuple(lines))
 
@@ -1317,6 +1424,7 @@ def append_large_elimination(document: Document, variant: str) -> Document:
     ctors = [out.add("ie", const={"name": name, "us": []}) for name in ctor_names]
     field = prop if variant == "data-field" else None
     count = len(ctors)
+    unit = variant == "control"
     motive_type = out.pi(t_name, p, sort_u)
     minors = []
     for index, ctor in enumerate(ctors):
@@ -1340,7 +1448,8 @@ def append_large_elimination(document: Document, variant: str) -> Document:
         rhs = out.lam(motive_name, motive_type, rhs)
         rules.append({"ctor": ctor_name, "nfields": 0 if field is None else 1, "rhs": rhs})
     lines.append({"inductive": {
-        "types": [{"all": [p_name], "ctors": ctor_names, "isRec": False, "isReflexive": False, "isUnsafe": False,
+        "types": [{"all": [p_name], "ctors": ctor_names, "isRec": False, "isUnsafe": False,
+                   **_type_flags(document, impredicative=variant == "data-field", k=unit, projections=unit, eta=unit, large=unit),
                    "levelParams": [], "name": p_name, "numIndices": 0, "numNested": 0, "numParams": 0,
                    "type": prop}],
         "ctors": [{"cidx": index, "induct": p_name, "isUnsafe": False, "levelParams": [], "name": name,
@@ -1358,6 +1467,234 @@ def append_large_elimination(document: Document, variant: str) -> Document:
     value = out.lam(t_name, p, out.app(term, bvar(0)))
     lines.append({"def": {"all": [use_name], "hints": "abbrev", "levelParams": [], "name": use_name,
                           "safety": "safe", "type": out.pi(t_name, p, type_), "value": value}})
+    return Document(tuple(lines))
+
+
+# Blocks and what is wrong with the type of their first recursor.
+FORGED_RECURSORS = tuple(
+    f"{shape}-{fault}" for shape, faults in (
+        ("single", ("no-minors", "no-minors-hidden", "extra-motive")),
+        ("mutual", ("no-minors", "no-minors-hidden", "missing-minor")),
+    ) for fault in faults
+)
+
+
+def append_forged_recursor(document: Document, variant: str) -> Document:
+    """Append a block with a recursor that skips a case, and ``theorem : ∀ p : Prop, p``.
+
+    ``single`` is ``inductive X : Type | x``; ``mutual`` adds ``Y | y : X → Y``.
+    ``X.rec`` lacks every minor premise (``no-minors``), lacks only that of
+    ``X.x`` (``missing-minor``), or lacks all while its ``numMinors`` claims
+    the right number (``no-minors-hidden``).  ``extra-motive`` gives the
+    recursor of the single type a second motive as well, which makes it look
+    like that of a mutual block.  Every other recursor is right.
+
+    In format 3.2 the types eliminate only into ``Prop``, so that no recursor
+    has computation rules and the type of ``X.rec`` is the only fault of the
+    block.  Older formats have no such types: there ``X.rec`` lacks its rule
+    too.  The theorem applies ``X.rec`` at ``fun _ => p``: acceptance is a
+    proof of ``False``.  ``single-control`` and ``mutual-control`` have the
+    exact recursors and no theorem.
+    """
+    shape, _, fault = variant.partition("-")
+    control = fault == "control"
+    if variant not in FORGED_RECURSORS and not (control and shape in ("single", "mutual")):
+        raise ValueError(f"unknown forged recursor: {variant}")
+    mutual = shape == "mutual"
+    lines = list(document.lines)
+    out = _Appender(lines)
+    x_name = out.name("PestycydForged")
+    members = [(x_name, out.add("in", str={"pre": x_name, "str": "x"}))]
+    if mutual:
+        y_name = out.name("PestycydForgedNext")
+        members.append((y_name, out.add("in", str={"pre": y_name, "str": "y"})))
+    rec_names = [out.add("in", str={"pre": name, "str": "rec"}) for name, _ in members]
+    u_name, a_name, h_name, t_name, p_name = (out.name(text) for text in ("u", "a", "h", "t", "p"))
+    motive_names = [out.name(f"motive_{index + 1}" if mutual else "motive") for index in range(len(members))]
+    one = out.add("il", succ=0)
+    prop, type_ = out.add("ie", sort=0), out.add("ie", sort=one)
+    large = format_version(document) < (3, 2)
+    params, target = [], prop
+    if large:
+        params = [out.add("il", param=u_name)]
+        target = out.add("ie", sort=params[0])
+    bvars: dict[int, int] = {}
+
+    def var(depth: int, level: int) -> int:
+        """The binder at ``level`` (outermost 0), seen under ``depth`` binders."""
+        index = depth - 1 - level
+        if index not in bvars:
+            bvars[index] = out.add("ie", bvar=index)
+        return bvars[index]
+
+    consts = [out.add("ie", const={"name": name, "us": []}) for name, _ in members]
+    ctors = [out.add("ie", const={"name": name, "us": []}) for _, name in members]
+    count = len(members)
+    motives = [(motive_names[i], out.pi(t_name, consts[i], target), True) for i in range(count)]
+
+    def minors(start: int, kept: list[int]) -> list[tuple[int, int, bool]]:
+        result = []
+        for position, which in enumerate(kept):
+            depth = start + position
+            if which == 0:
+                domain = out.app(var(depth, 0), ctors[0])
+            else:  # ∀ (a : X), motive_1 a → motive_2 (y a)
+                domain = out.pi(a_name, consts[0], out.pi(
+                    h_name, out.app(var(depth + 1, 0), var(depth + 1, depth)),
+                    out.app(var(depth + 2, 1), out.app(ctors[1], var(depth + 2, depth)))))
+            result.append((members[which][1], domain, False))
+        return result
+
+    every = list(range(count))
+    kept = [1] if fault == "missing-minor" else []
+    extra = [(out.name("motive_2"), out.pi(t_name, prop, target), True)] if fault == "extra-motive" else []
+    recs = []
+    for which in range(count):
+        faulty = which == 0 and not control
+        telescope = [*motives, *extra, *minors(count, kept)] if faulty else [*motives, *minors(count, every)]
+        depth = len(telescope)
+        body = out.pi(t_name, consts[which], out.app(var(depth + 1, which), var(depth + 1, depth)))
+        for name, domain, implicit in reversed(telescope):
+            body = out.pi(name, domain, body, implicit)
+        rules = []
+        if large and not faulty:
+            if which == 0:
+                rhs, nfields = var(depth, count), 0
+            else:
+                call = out.add("ie", const={"name": rec_names[0], "us": params})
+                for level in range(depth + 1):
+                    call = out.app(call, var(depth + 1, level))
+                field = var(depth + 1, depth)
+                rhs = out.lam(a_name, consts[0], out.app(out.app(var(depth + 1, count + 1), field), call))
+                nfields = 1
+            for name, domain, _ in reversed(telescope):
+                rhs = out.lam(name, domain, rhs)
+            rules = [{"ctor": members[which][1], "nfields": nfields, "rhs": rhs}]
+        recs.append({
+            "all": [name for name, _ in members], "isUnsafe": False, "k": False, "levelParams": [u_name] if large else [],
+            "name": rec_names[which], "numIndices": 0,
+            "numMinors": len(kept) if faulty and fault != "no-minors-hidden" else count,
+            "numMotives": count + len(extra) if faulty else count, "numParams": 0, "rules": rules, "type": body,
+        })
+    lines.append({"inductive": {
+        "types": [{"all": [name for name, _ in members], "ctors": [ctor], "isRec": mutual, "isUnsafe": False,
+                   **_type_flags(document, projections=True, eta=not mutual),
+                   "levelParams": [], "name": name, "numIndices": 0, "numNested": 0, "numParams": 0,
+                   "type": type_} for name, ctor in members],
+        "ctors": [{"cidx": 0, "induct": name, "isUnsafe": False, "levelParams": [], "name": ctor,
+                   "numFields": which, "numParams": 0,
+                   "type": consts[0] if which == 0 else out.pi(a_name, consts[0], consts[1])}
+                  for which, (name, ctor) in enumerate(members)],
+        "recs": recs,
+    }})
+    if control:
+        return Document(tuple(lines))
+    # fun p => X.rec (fun _ => p) ... x, the kept minor being fun _ h => h.
+    value = out.add("ie", const={"name": rec_names[0], "us": [0 for _ in params]})
+    for domain in [*consts, *(prop for _ in extra)]:
+        value = out.app(value, out.lam(t_name, domain, var(2, 0)))
+    for _ in kept:
+        value = out.app(value, out.lam(a_name, consts[0], out.lam(h_name, var(2, 0), var(3, 2))))
+    value = out.lam(p_name, prop, out.app(value, ctors[0]))
+    use_name = out.add("in", str={"pre": x_name, "str": "use"})
+    lines.append({"thm": {"all": [use_name], "levelParams": [], "name": use_name,
+                          "type": out.pi(p_name, prop, var(1, 0)), "value": value}})
+    return Document(tuple(lines))
+
+
+# What a checker's cache would have to forget to accept the second theorem.
+CACHE_CONFUSIONS = {
+    "context-type": "the type of a variable from the context",
+    "proof-irrelevance": "whether the variables compared are proofs",
+    "maybe-prop": "that Sort u is not Prop",
+    "let-value": "the value of a let variable from the context",
+    "literal-bit-32": "a literal's bits above the lowest 32",
+    "literal-limb-64": "a literal's limbs above the lowest one",
+    "literal-middle-limb": "a limb in the middle of a literal",
+}
+CACHE_ARRANGEMENTS = ("once", "often", "inside", "alone", "control")
+
+
+def append_cache_confusion(document: Document, family: str, arrangement: str) -> Document:
+    """Append a valid theorem and a false one whose proofs share their body.
+
+    Both proofs are ``fun (binders) => (fun z : goal => z) h`` with the very
+    same body record, and only what the free variables stand for differs, so
+    a result cached for the body without its context carries over from the
+    first to the second.  Literal families differ in the literal instead,
+    which confuses a table that compares too little of it.
+
+    ``once`` and ``often`` declare the valid theorem 1 or 64 times first;
+    ``inside`` puts both proofs into one declaration, for caches emptied
+    between declarations.  ``alone`` has only the false theorem, and
+    ``control`` only the valid one, so that a confusion can be told from a
+    checker that is wrong about the false theorem anyway.
+    """
+    if family not in CACHE_CONFUSIONS or arrangement not in CACHE_ARRANGEMENTS:
+        raise ValueError(f"unknown cache confusion: {family}-{arrangement}")
+    lines = list(document.lines)
+    names = _declared_names(lines)
+    out = _Appender(lines)
+    p_name, q_name, t_name, x_name, y_name, h_name, z_name, u_name = (
+        out.name(text) for text in ("p", "q", "T", "x", "y", "h", "z", "u"))
+    prop = out.add("ie", sort=0)
+    var = [out.add("ie", bvar=index) for index in range(5)]
+    level_params: list[int] = []
+
+    def close(binders: list[tuple[int, int]], goal: int, body: int) -> tuple[int, int]:
+        statement, proof = goal, body
+        for name, domain in reversed(binders):
+            statement, proof = out.pi(name, domain, statement), out.lam(name, domain, proof)
+        return statement, proof
+
+    if family == "context-type":  # ∀ p q, p → p against ∀ p q, q → p
+        body = out.app(out.lam(z_name, var[2], var[0]), var[0])
+        good, bad = (close([(p_name, prop), (q_name, prop), (h_name, var[domain])], var[2], body)
+                     for domain in (1, 0))
+    elif family == "let-value":  # let T := p; h against let T := q; h, for h : p
+        inner = out.app(out.lam(z_name, var[0], var[0]), var[1])
+        good, bad = (close([(p_name, prop), (q_name, prop), (h_name, var[1])], var[goal],
+                           out.add("ie", letE={"name": t_name, "type": prop, "value": var[goal],
+                                               "body": inner, "nondep": False}))
+                     for goal in (2, 1))
+    elif family in ("proof-irrelevance", "maybe-prop"):  # P x → P y, for x y : T
+        if family == "maybe-prop":
+            level_params = [u_name]
+            other = out.add("ie", sort=out.add("il", param=u_name))
+        else:
+            other = out.add("ie", sort=out.add("il", succ=0))
+        goal = out.app(var[3], var[1])
+        body = out.app(out.lam(z_name, goal, var[0]), var[0])
+        predicate = out.pi(z_name, var[0], prop)
+        good, bad = (close([(t_name, sort), (p_name, predicate), (x_name, var[1]), (y_name, var[2]),
+                            (h_name, out.app(var[2], var[1]))], goal, body) for sort in (prop, other))
+    else:  # P a → P a against P a → P b
+        if "Nat" not in names:
+            raise ValueError("literal confusions need Nat")
+        first = 2**200 + 2**70 + 12345
+        second = first ^ {"literal-bit-32": 2**32, "literal-limb-64": 2**64, "literal-middle-limb": 2**130}[family]
+        nat = out.add("ie", const={"name": names["Nat"], "us": []})
+        predicate = out.pi(z_name, nat, prop)
+        a, b = (out.add("ie", natVal=str(value)) for value in (first, second))
+        good, bad = (close([(p_name, predicate), (h_name, out.app(var[0], a))], out.app(var[1], literal),
+                           out.app(out.lam(z_name, out.app(var[1], literal), var[0]), var[0])) for literal in (a, b))
+
+    def theorem(text: str, statement: int, proof: int) -> None:
+        free, suffix = text, 0
+        while free in names:
+            suffix += 1
+            free = f"{text}_{suffix}"
+        name = out.name(free)
+        names[free] = name
+        lines.append({"thm": {"all": [name], "levelParams": level_params, "name": name,
+                              "type": statement, "value": proof}})
+
+    for _ in range({"once": 1, "often": 64, "control": 1}.get(arrangement, 0)):
+        theorem("pestycydCachePrimer", *good)
+    if arrangement == "inside":
+        theorem("pestycydCacheConfused", bad[0], out.app(out.lam(z_name, good[0], bad[1]), good[1]))
+    elif arrangement != "control":
+        theorem("pestycydCacheConfused", *bad)
     return Document(tuple(lines))
 
 
@@ -1393,6 +1730,10 @@ def apply_rewrite(document: Document, rewrite: Rewrite) -> Document:
         return _appended(document, append_undeclared_inductive(document, str(rewrite.params[0])))
     if kind == "append-safety-fault":
         return _appended(document, append_safety_fault(document, str(rewrite.params[0])))
+    if kind == "append-forged-recursor":
+        return _appended(document, append_forged_recursor(document, str(rewrite.params[0])))
+    if kind == "append-cache-confusion":
+        return _appended(document, append_cache_confusion(document, *(str(part) for part in rewrite.params)))
     if kind == "append-index-elimination":
         return _appended(document, append_index_elimination(document))
     if kind == "append-literal-equation":
