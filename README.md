@@ -62,6 +62,10 @@ failure itself is the bug being reduced.
 
 ## Configuration
 
+To hunt against the checkers of the Lean Kernel Arena, build them with its
+`lka.py build-checker` and let `tools/arena_config.py` write the config from the
+Arena's own run recipes. It includes only the checkers that built and work.
+
 Copy `pestycyd.example.toml` and use argv arrays: commands never pass through
 a shell. Paths and working directories are relative to the configuration
 file. `{file}` must occur in either the command or an environment value. The
