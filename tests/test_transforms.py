@@ -16,6 +16,7 @@ from pestycyd.transforms import (
     append_index_elimination,
     append_safety_fault,
     append_undeclared_inductive,
+    SharingIndex,
     clonable_value,
     rename_safe,
     swap_independent_declarations,
@@ -464,6 +465,62 @@ class TransformTests(unittest.TestCase):
         )
         self.assertFalse(clonable_value(document, 5, ("def",)))
         self.assertEqual(list(CAMPAIGNS["expression-unsharing"].generate(document)), [])
+
+    def test_sharing_index_gives_the_same_answers_as_the_document_scan(self) -> None:
+        # A shared lambda (3), an application of it (4), a declaration whose value
+        # shares only a leaf with the others (5), and one that reuses the
+        # application (6).
+        document = Document(
+            (
+                META,
+                {"in": 1, "str": {"pre": 0, "str": "A"}},
+                {"in": 2, "str": {"pre": 0, "str": "B"}},
+                {"in": 3, "str": {"pre": 0, "str": "C"}},
+                {"in": 4, "str": {"pre": 0, "str": "D"}},
+                {"ie": 0, "sort": 0},
+                {"ie": 1, "bvar": 0},
+                {"ie": 2, "bvar": 7},
+                {"ie": 3, "lam": {"binderInfo": "default", "body": 1, "name": 1, "type": 0}},
+                {"ie": 4, "app": {"arg": 3, "fn": 3}},
+                {"ie": 5, "lam": {"binderInfo": "default", "body": 2, "name": 1, "type": 0}},
+                def_line(1, 0, 3),
+                def_line(2, 0, 4),
+                def_line(3, 0, 5),
+                def_line(4, 0, 4),
+            )
+        )
+        index = SharingIndex.of(document)
+        answers = []
+        for line_no in range(11, 15):
+            scanned = clonable_value(document, line_no, ("def",))
+            self.assertEqual(clonable_value(document, line_no, ("def",), index), scanned, line_no)
+            answers.append(scanned)
+        # Both kinds of answer occur, so the comparison is not vacuous.
+        self.assertEqual(answers, [True, True, False, True])
+        # References from inside the value's own DAG do not count, and neither do
+        # records repeated under the same id.
+        private = Document(
+            (
+                META,
+                {"in": 1, "str": {"pre": 0, "str": "A"}},
+                {"ie": 0, "sort": 0},
+                {"ie": 1, "bvar": 0},
+                {"ie": 2, "lam": {"binderInfo": "default", "body": 1, "name": 1, "type": 0}},
+                {"ie": 3, "app": {"arg": 2, "fn": 2}},
+                {"ie": 3, "app": {"arg": 2, "fn": 2}},
+                def_line(1, 0, 3),
+            )
+        )
+        private_index = SharingIndex.of(private)
+        self.assertFalse(clonable_value(private, 7, ("def",)))
+        self.assertFalse(clonable_value(private, 7, ("def",), private_index))
+        # Reordering reads the same expression table from the index.
+        for line_no in range(11, 15):
+            self.assertEqual(
+                swap_independent_declarations(document, line_no, index),
+                swap_independent_declarations(document, line_no),
+                line_no,
+            )
 
     def test_reordering_moves_declaration_after_next(self) -> None:
         document = Document(
