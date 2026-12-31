@@ -23,7 +23,7 @@ from .config import Config
 from .store import atomic_text
 
 VALID_ESCALATIONS = {"forall-prop-prop"}
-SEED_POLICIES = {"accepted", "consensus", "any", "all"}
+SEED_POLICIES = {"accepted", "consensus", "any", "all", "invalid"}
 
 
 @dataclass(frozen=True)
