@@ -14,6 +14,7 @@ from .transforms import (
     CACHE_ARRANGEMENTS, CACHE_CONFUSIONS, FORGED_RECURSORS, SAFETY_FAULTS,
     SENSITIVE_NAME_ROOTS,
     ZERO_DISGUISES,
+    SharingIndex,
     clonable_value,
     rename_safe,
     sort_valued_telescope,
@@ -2084,8 +2085,9 @@ def namespace_shuffle(document: Document) -> Iterable[Mutation]:
 
 def expression_unsharing(document: Document) -> Iterable[Mutation]:
     """Clone a shared value DAG into a private, structurally identical copy."""
+    index = SharingIndex.of(document)
     for line_no, kind in _typed_value_declarations(document):
-        if not clonable_value(document, line_no, (kind,)):
+        if not clonable_value(document, line_no, (kind,), index):
             continue
         yield Mutation(
             "expression-unsharing", f"{kind}-private-value-dag", "guaranteed-accept",
@@ -2097,10 +2099,11 @@ def expression_unsharing(document: Document) -> Iterable[Mutation]:
 
 def declaration_reordering(document: Document) -> Iterable[Mutation]:
     """Swap a declaration with the next, name-independent declaration."""
+    index = SharingIndex.of(document)
     for line_no, line in enumerate(document.lines):
         if not _is_declaration(line):
             continue
-        if not swap_independent_declarations(document, line_no):
+        if not swap_independent_declarations(document, line_no, index):
             continue
         yield Mutation(
             "declaration-reordering", "swap-independent-pair", "guaranteed-accept",

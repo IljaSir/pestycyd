@@ -11,6 +11,7 @@ that violates them.
 from __future__ import annotations
 
 import copy
+from dataclasses import dataclass
 
 from .ndjson import Document, Rewrite, format_version
 from .rewrite import (
@@ -415,17 +416,94 @@ def swap_declarations(document: Document, line_no: int) -> Document:
     return Document(tuple(lines))
 
 
-def clonable_value(document: Document, line_no: int, path: tuple[object, ...]) -> bool:
-    """Whether ``clone_value_dag`` would produce a meaningful, valid result."""
+@dataclass(frozen=True)
+class SharingIndex:
+    """Expression records and their referencing sites, computed once per document.
+
+    ``clonable_value`` asks, for each declaration, whether a composite record of
+    its value DAG is referenced from outside the DAG.  Scanning the whole
+    document for every declaration is quadratic, which takes minutes on exports
+    of 100,000 lines; the index answers the same question from the references
+    of the DAG's own records.
+    """
+
+    table: dict[int, dict[str, object]]
+    lines_of: dict[int, tuple[int, ...]]
+    references: dict[int, tuple[tuple[int, tuple[object, ...], str], ...]]
+
+    @classmethod
+    def of(cls, document: Document) -> "SharingIndex":
+        lines = list(document.lines)
+        table: dict[int, dict[str, object]] = {}
+        lines_of: dict[int, list[int]] = {}
+        references: dict[int, list[tuple[int, tuple[object, ...], str]]] = {}
+        for line_no, line in enumerate(lines):
+            declared = declares_table_id(line)
+            if declared is not None and declared[0] == "ie":
+                table[declared[1]] = line
+                lines_of.setdefault(declared[1], []).append(line_no)
+            for site_path, field in expression_reference_sites(line):
+                owner = _resolve(line, site_path)
+                if owner is None:
+                    continue
+                value = owner.get(field)
+                if isinstance(value, int) and not isinstance(value, bool):
+                    references.setdefault(value, []).append((line_no, site_path, field))
+        return cls(
+            table,
+            {key: tuple(numbers) for key, numbers in lines_of.items()},
+            {key: tuple(sites) for key, sites in references.items()},
+        )
+
+    def shared_outside(
+        self,
+        dag: set[int],
+        anchor_line: int,
+        anchor_path: tuple[object, ...],
+        anchor_field: str,
+    ) -> bool:
+        """Same answer as ``_shared_outside``."""
+        dag_lines = {
+            line_no for identifier in dag for line_no in self.lines_of.get(identifier, ())
+        }
+        for identifier in dag:
+            record = self.table.get(identifier)
+            if record is None or not any(
+                key in record for key in ("app", "lam", "forallE", "letE", "proj", "mdata")
+            ):
+                continue
+            for line_no, site_path, field in self.references.get(identifier, ()):
+                if line_no in dag_lines:
+                    continue
+                if line_no == anchor_line and site_path == anchor_path and field == anchor_field:
+                    continue
+                return True
+        return False
+
+
+def clonable_value(
+    document: Document,
+    line_no: int,
+    path: tuple[object, ...],
+    index: SharingIndex | None = None,
+) -> bool:
+    """Whether ``clone_value_dag`` would produce a meaningful, valid result.
+
+    Pass ``index`` (``SharingIndex.of(document)``) when asking for many
+    declarations of the same document.
+    """
     try:
         lines = list(document.lines)
         declaration = _declaration(lines, line_no, path)
         root = declaration.get("value")
         if not isinstance(root, int) or isinstance(root, bool):
             return False
-        table = _expression_table(lines)
-        dag = _reachable_from(table, root)
-        return len(dag) >= 2 and _shared_outside(lines, dag, line_no, path, "value")
+        if index is None:
+            table = _expression_table(lines)
+            dag = _reachable_from(table, root)
+            return len(dag) >= 2 and _shared_outside(lines, dag, line_no, path, "value")
+        dag = _reachable_from(index.table, root)
+        return len(dag) >= 2 and index.shared_outside(dag, line_no, path, "value")
     except ValueError:
         return False
 
@@ -440,8 +518,13 @@ def next_declaration_line(document: Document, line_no: int) -> int | None:
     )
 
 
-def swap_independent_declarations(document: Document, line_no: int) -> bool:
+def swap_independent_declarations(
+    document: Document, line_no: int, index: SharingIndex | None = None
+) -> bool:
     """Whether ``swap_declarations`` preserves this document's meaning.
+
+    Pass ``index`` (``SharingIndex.of(document)``) when asking for many
+    declarations of the same document, so that its expression table is built once.
 
     The swap is safe exactly when neither declaration — including every
     expression record its type, value, and recursor rules reach —
@@ -466,7 +549,7 @@ def swap_independent_declarations(document: Document, line_no: int) -> bool:
     if other is None:
         return False
 
-    table = _expression_table(lines)
+    table = index.table if index is not None else _expression_table(lines)
 
     def declared(line: dict[str, object]) -> set[int]:
         names: set[int] = set()
