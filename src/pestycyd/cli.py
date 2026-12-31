@@ -307,6 +307,9 @@ class HuntParams:
     semantic_only: bool = False
     behavior_feedback: bool = False
     feedback_depth_first: bool = False
+    # Which coverage- or behavior-expanding inputs may have children queued;
+    # the same choices and meaning as seed_policy.
+    parent_policy: str = "all"
     protect_final_goal: bool = False
     protect_prelude: bool = False
     finding_expect: dict[str, str] = dataclasses.field(default_factory=dict)
@@ -686,7 +689,9 @@ def run_hunt(
                         f"COVERAGE {digest[:12]} +{len(added)} {mutation.label}: "
                         f"{statuses(results)}"
                     )
-                if depth < params.max_depth:
+                if depth < params.max_depth and seed_is_eligible(
+                    params.parent_policy, results
+                ):
                     descendants = [
                         next_mutation
                         for campaign in campaigns
@@ -749,6 +754,7 @@ def hunt(config: Config, kernels: tuple[KernelSpec, ...], args: argparse.Namespa
         semantic_only=args.semantic_only,
         behavior_feedback=getattr(args, "behavior_feedback", False),
         feedback_depth_first=getattr(args, "feedback_depth_first", False),
+        parent_policy=getattr(args, "parent_policy", "all"),
         protect_final_goal=getattr(args, "protect_final_goal", False),
         protect_prelude=getattr(args, "protect_prelude", False),
         finding_expect=dict(getattr(args, "finding_expect", ())),
@@ -1343,6 +1349,17 @@ def parser() -> argparse.ArgumentParser:
         "--feedback-depth-first",
         action="store_true",
         help="run children of feedback-expanding inputs before the remaining frontier",
+    )
+    command.add_argument(
+        "--parent-policy",
+        choices=("accepted", "consensus", "any", "all"),
+        default="all",
+        help=(
+            "which feedback-expanding inputs get children, judged like --seed-policy: "
+            "accepted needs every kernel to accept (a decline counts against it), "
+            "consensus also allows unanimous rejection, any excludes crashes, "
+            "timeouts and errors; the default all queues children whatever the outcome"
+        ),
     )
     command.add_argument(
         "--protect-final-goal",

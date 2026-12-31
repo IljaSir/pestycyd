@@ -197,6 +197,61 @@ class HuntTests(unittest.TestCase):
 
         self.assertEqual([run["depth"] for run in runs], [1, 2])
 
+    def _depths_with_parent_policy(self, parent_policy: str) -> list[int]:
+        """Depths reached when every input is rejected but adds coverage."""
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            seed = root / "seed.ndjson"
+            seed.write_text('{"idx":2}\n')
+            script = (
+                "from pathlib import Path; import hashlib, sys; "
+                "data=Path(sys.argv[1]).read_bytes(); "
+                "Path(sys.argv[2]).write_text(hashlib.sha256(data).hexdigest()); "
+                "print('rejected'); sys.exit(1)"
+            )
+            kernel = KernelSpec(
+                name="instrumented",
+                command=(sys.executable, "-c", script, "{file}", "{run_dir}/trace"),
+                cwd=root,
+                timeout=5.0,
+                verdict="required",
+                feedback=FeedbackSpec(format="lines", path="{run_dir}/trace", required=True),
+            )
+            state = root / "state"
+            config = Config(path=root / "pestycyd.toml", state=state, kernels=(kernel,))
+            args = argparse.Namespace(
+                paths=[str(seed)],
+                campaign=["metadata-boundaries"],
+                seed=7,
+                state=None,
+                workers=None,
+                iterations=2,
+                max_depth=2,
+                max_children=32,
+                seed_policy="all",
+                semantic_only=False,
+                behavior_feedback=False,
+                feedback_depth_first=True,
+                parent_policy=parent_policy,
+                protect_final_goal=False,
+                finding_expect=[],
+                verbose=False,
+            )
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                hunt(config, (kernel,), args)
+            runs = [
+                __import__("json").loads(line)
+                for line in (state / "runs.jsonl").read_text().splitlines()
+            ]
+        return [run["depth"] for run in runs]
+
+    def test_parent_policy_all_mutates_rejected_inputs(self) -> None:
+        self.assertEqual(self._depths_with_parent_policy("all"), [1, 2])
+
+    def test_parent_policy_accepted_skips_children_of_rejected_inputs(self) -> None:
+        self.assertEqual(self._depths_with_parent_policy("accepted"), [1, 1])
+
     def test_guaranteed_accept_oracle_needs_accepted_seeds(self) -> None:
         """guaranteed-accept must not fire on seeds a kernel already rejects.
 
