@@ -13,6 +13,10 @@ from pestycyd.transforms import (
     ZERO_DISGUISES,
     append_field_inductive,
     append_prop_impostor,
+    CACHE_CONFUSIONS,
+    FORGED_RECURSORS,
+    append_cache_confusion,
+    append_forged_recursor,
     append_index_elimination,
     append_safety_fault,
     append_undeclared_inductive,
@@ -114,7 +118,7 @@ class TransformTests(unittest.TestCase):
             {
                 "let-ill-typed-def", "theorem-of-type", "undeclared-universe", "non-positive",
                 "field-too-large", "large-elimination-two-ctors", "large-elimination-data-field",
-                "undeclared-universe-inductive-type", "undeclared-universe-inductive-ctor",
+                *(f"forged-recursor-{variant}" for variant in FORGED_RECURSORS), "undeclared-universe-inductive-type", "undeclared-universe-inductive-ctor",
                 "unsafe-in-safe", "unsafe-loop-theorem", "partial-in-safe", "opaque-unfolded",
                 "large-elimination-field-inside-index",
             },
@@ -175,6 +179,51 @@ class TransformTests(unittest.TestCase):
         ctor = lambda d: append_undeclared_inductive(d, "ctor", True)
         self.assertEqual(len(block("3.1.0", ctor)["recs"][0]["rules"]), 1)
         self.assertEqual(block("3.2.0", ctor)["recs"][0]["rules"], [])
+
+    def test_forged_recursor_is_the_only_fault_of_its_block(self) -> None:
+        new_format = Document(({"meta": {"format": {"version": "3.2.0"}}}, *self.document.lines[1:]))
+        for document, small in ((self.document, False), (new_format, True)):
+            for variant in (*FORGED_RECURSORS, "single-control", "mutual-control"):
+                with self.subTest(variant=variant, small=small):
+                    changed = append_forged_recursor(document, variant)
+                    self.assert_well_formed(changed)
+                    block = next(line["inductive"] for line in reversed(changed.lines) if "inductive" in line)
+                    table, minors = expr_table(changed), []
+                    for rec in block["recs"]:
+                        binders, body = 0, rec["type"]
+                        while "forallE" in table[body]:
+                            binders, body = binders + 1, table[body]["forallE"]["body"]
+                        minors.append(binders - rec["numMotives"] - 1)
+                    count, control = len(block["types"]), variant.endswith("control")
+                    self.assertEqual(minors[0], count if control else int(variant.endswith("missing-minor")))
+                    self.assertEqual(minors[1:], [count] * (count - 1))
+                    self.assertEqual(minors[0] != block["recs"][0]["numMinors"], variant.endswith("hidden"))
+                    self.assertEqual([bool(rec["rules"]) for rec in block["recs"]],
+                                     [not small and (control or index > 0) for index in range(count)])
+                    self.assertEqual("thm" in changed.lines[-1], not control)
+
+    def test_cache_confusions_share_the_body_of_a_valid_and_a_false_proof(self) -> None:
+        from pathlib import Path
+
+        nat = Document.load(Path(__file__).resolve().parents[1] / "corpus/lean-4.38/eta-pp.ndjson")
+        before = sum("thm" in line for line in nat.lines)
+        for family in CACHE_CONFUSIONS:
+            for arrangement, theorems in (("once", 2), ("often", 65), ("inside", 1), ("alone", 1), ("control", 1)):
+                with self.subTest(family=family, arrangement=arrangement):
+                    changed = append_cache_confusion(nat, family, arrangement)
+                    self.assert_well_formed(changed)
+                    added = [line["thm"] for line in changed.lines if "thm" in line][before:]
+                    self.assertEqual(len(added), theorems)
+                    if arrangement != "once":
+                        continue
+                    table, bodies = expr_table(changed), []
+                    for theorem in added:
+                        body = theorem["value"]
+                        while "lam" in table[body]:
+                            body = table[body]["lam"]["body"]
+                        bodies.append(table[body]["letE"]["body"] if "letE" in table[body] else body)
+                    self.assertNotEqual(added[0]["type"], added[1]["type"])
+                    self.assertEqual(bodies[0] == bodies[1], not family.startswith("literal-"))
 
     def test_undeclared_inductive_binds_its_universe_only_in_the_control(self) -> None:
         for site in UNDECLARED_INDUCTIVE_SITES:
