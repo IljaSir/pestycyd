@@ -1054,7 +1054,14 @@ def recheck_command(config: Config, kernels: tuple[KernelSpec, ...], args: argpa
                 last, results, tolerated=tolerated, lenient=config.hunt_lenient
             )
             values = set(check.statuses.values())
-            if not interesting:
+            if not interesting and not values & {"accept", "reject"}:
+                # Every kernel declined, or timed out or failed where that is
+                # tolerated: nobody judged the twin.
+                check.outcome = "not-checked"
+                check.reason = (
+                    "no kernel accepted or rejected the twin: " + ", ".join(sorted(values))
+                )
+            elif not interesting:
                 check.outcome = "cleared"
                 check.reason = (
                     f"all {values.pop()}" if len(values) == 1 else "lenient group or tolerated status"

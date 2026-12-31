@@ -449,6 +449,8 @@ on the twin, which is judged like a hunt's mutant, with the last step's oracle,
 *explained* if another triage rule covers it, and `DIFFER` otherwise. `--seeds
 DIR` finds seeds by file name when the state was moved. Every kernel that
 judged the stored finding must also judge its twin, else it is *not checked*.
+A twin that no kernel accepts or rejects (all decline, or time out or fail
+where tolerated) is *not checked* too, though the kernels agree on it.
 The command exits non-zero if a finding disagrees, is not checked or cannot be
 replayed; not twinnable findings are listed but leave the exit code alone.
 
