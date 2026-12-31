@@ -198,6 +198,92 @@ class HuntTests(unittest.TestCase):
 
         self.assertEqual([run["depth"] for run in runs], [1, 2])
 
+    def _children_labels(self, schedule: str) -> list[str]:
+        """Labels of the depth-2 runs when one operator has a large fan-out.
+
+        The campaign relabels its mutations so that all but one share the
+        operator "big"; the last is the only "rare" one.  max_children=2 keeps
+        two of a parent's children.
+        """
+        import dataclasses
+
+        import pestycyd.cli as cli
+
+        real = cli.selected_campaigns(["metadata-boundaries"])[0]
+
+        class Skewed:
+            name = "skewed"
+
+            def generate(self, document):
+                mutations = list(real.generate(document))
+                return [
+                    dataclasses.replace(m, label="big" if i else "rare")
+                    for i, m in enumerate(mutations)
+                ]
+
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            seed = root / "seed.ndjson"
+            seed.write_text('{"idx":2}\n')
+            script = (
+                "from pathlib import Path; import hashlib, sys; "
+                "data=Path(sys.argv[1]).read_bytes(); "
+                "Path(sys.argv[2]).write_text(hashlib.sha256(data).hexdigest()); "
+                "print('accepted')"
+            )
+            kernel = KernelSpec(
+                name="instrumented",
+                command=(sys.executable, "-c", script, "{file}", "{run_dir}/trace"),
+                cwd=root,
+                timeout=5.0,
+                verdict="required",
+                feedback=FeedbackSpec(format="lines", path="{run_dir}/trace", required=True),
+            )
+            state = root / "state"
+            config = Config(path=root / "pestycyd.toml", state=state, kernels=(kernel,))
+            args = argparse.Namespace(
+                paths=[str(seed)],
+                campaign=["metadata-boundaries"],
+                seed=7,
+                state=None,
+                workers=None,
+                iterations=3,
+                max_depth=2,
+                max_children=2,
+                seed_policy="accepted",
+                schedule=schedule,
+                semantic_only=False,
+                behavior_feedback=False,
+                feedback_depth_first=True,
+                protect_final_goal=False,
+                finding_expect=[],
+                verbose=False,
+            )
+            with mock.patch.object(
+                cli, "selected_campaigns", return_value=[Skewed()]
+            ), contextlib.redirect_stdout(io.StringIO()):
+                hunt(config, (kernel,), args)
+            runs = [
+                __import__("json").loads(line)
+                for line in (state / "runs.jsonl").read_text().splitlines()
+            ]
+        return [run["lineage"][-1]["label"] for run in runs if run["depth"] == 2]
+
+    def test_operator_schedule_also_balances_children(self) -> None:
+        """--schedule operator keeps the rare operator among a parent's children."""
+        children = self._children_labels("operator")
+        self.assertEqual(len(children), 2)
+        self.assertIn("rare", children)
+
+    def test_flat_schedule_still_shuffles_children(self) -> None:
+        import pestycyd.cli as cli
+
+        with mock.patch.object(
+            cli, "operator_balanced", wraps=cli.operator_balanced
+        ) as balanced:
+            self._children_labels("flat")
+        self.assertEqual(balanced.call_count, 0)
+
     def _depths_with_parent_policy(self, parent_policy: str) -> list[int]:
         """Depths reached when every input is rejected but adds coverage."""
         with tempfile.TemporaryDirectory() as raw:

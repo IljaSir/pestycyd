@@ -756,7 +756,10 @@ def run_hunt(
                         for next_mutation in campaign.generate(child)
                         if allowed(next_mutation, child_protected)
                     ]
-                    rng.shuffle(descendants)
+                    if params.schedule == "operator":
+                        descendants = operator_balanced(descendants, rng)
+                    else:
+                        rng.shuffle(descendants)
                     descendants = descendants[: params.max_children]
                     entries = [
                         (
