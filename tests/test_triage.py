@@ -157,6 +157,50 @@ class TriageTests(unittest.TestCase):
         assert verdict is not None
         self.assertFalse(verdict.known)
 
+    def _restricted_case(self, gruszka: str, lineage: list[str], official: str = "accept") -> object:
+        steps = [dict(zip(("campaign", "label"), step.split("/"))) for step in lineage]
+        metadata = {
+            "mutation": {**steps[-1], "oracle": "differential"},
+            "lineage": steps,
+            "sites": ["document"],
+            "results": {
+                "official": result(official),
+                "con-leche": result("decline", 'declined: definition with safety "partial" (--verified)'),
+                "gruszka": result("reject", gruszka),
+            },
+        }
+        verdict = triage_metadata(load_triage(), metadata)
+        assert verdict is not None
+        return verdict
+
+    def test_unused_broken_restricted_constant_is_known(self) -> None:
+        # partial-in-safe, then edits that cut the safe use and broke the partial
+        # body: the reference replay skips the partial constant and accepts.
+        verdict = self._restricted_case(
+            "rejected: pestycydRestricted: value's type does not match the declared type",
+            ["single-fault/partial-in-safe", "metadata-boundaries/drop-tail"],
+        )
+        self.assertTrue(verdict.known)
+        self.assertEqual(
+            set(verdict.rule_ids),
+            {"unused-unsafe-or-partial-con", "unused-unsafe-or-partial-gruszka"},
+        )
+
+    def test_restricted_constant_still_used_stays_unexplained(self) -> None:
+        # If the reference accepted a safe use of the partial constant, that would
+        # be a soundness bug: Gruszka's complaint about the use must not be explained.
+        verdict = self._restricted_case(
+            "rejected: pestycydUse: safe declaration must not use partial declaration pestycydRestricted",
+            ["single-fault/partial-in-safe", "metadata-boundaries/drop-tail"],
+        )
+        self.assertFalse(verdict.known)
+
+    def test_restricted_rules_need_the_fault_among_the_ancestors(self) -> None:
+        body = "rejected: pestycydRestricted: value's type does not match the declared type"
+        # The fault mutation itself is no ancestor, and an unrelated lineage is not either.
+        for lineage in (["single-fault/partial-in-safe"], ["metadata-boundaries/drop-tail"]):
+            self.assertFalse(self._restricted_case(body, lineage).known, lineage)
+
     def test_builtin_rules_load(self) -> None:
         ids = [rule.id for rule in load_triage()]
         self.assertIn("kefir-resource-budget", ids)
