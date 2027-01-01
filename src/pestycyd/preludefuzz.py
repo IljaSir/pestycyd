@@ -27,6 +27,16 @@ from .rewrite import (
 )
 
 UNKNOWN = "pestycydUnknown"
+LITERAL_PARTS = (
+    "String", "String.ofList", "Char", "Char.ofNat", "ByteArray", "Array", "UInt8", "UInt8.ofNat", "List", "BitVec", "Fin",
+    "List.utf8Encode", "String.utf8EncodeChar", "ByteArray.IsValidUTF8", "BitVec.ofNat", "Fin.ofNat", "Nat.isValidChar", "Char.ofNatAux",
+)
+# Builders whose last argument can be replaced without making anything ill-typed.
+SHIFTED = {"UInt8.ofNat": "Nat", "Char.ofNat": "Nat", "String.ofList": "List", "List.utf8Encode": "List", "String.utf8EncodeChar": "Char"}
+# What a string or byte literal is written out with.
+BUILDERS = frozenset({"String", "String.ofList", "Char", "Char.ofNat", "ByteArray", "ByteArray.mk", "Array", "Array.mk", "UInt8",
+                      "UInt8.ofNat", "List", "List.nil", "List.cons", "List.rec", "Nat", "Nat.succ", "Eq", "Eq.refl",
+                      "Eq.rec", "False", "True", "True.intro", "Bool", "Bool.rec", "Nat.beq"})
 OPERATIONS = {**BINARY, **UNARY, **TESTS}
 LARGE = 1500  # records; larger slices are slow to check, so only one in ten is kept
 LITERAL_ROOTS = {"natVal": ("Nat",), "strVal": ("String", "Char", "List", "Nat"), "byteArrayVal": ("ByteArray", "Array", "UInt8")}
@@ -41,10 +51,11 @@ class Case:
     broken: Document
     records: tuple[dict, ...]  # the unbroken slice, renumbered only when asked for
     false: bool = False  # the user states a wrong value: accepting it is wrong whatever the controls say
+    spelled: tuple[Document, tuple[dict, ...]] | None = None  # broken and unbroken, literals written out
 
     @property
     def broken_unknown(self) -> Document:
-        return rename(self.broken, self.constant)
+        return self.spelled[0] if self.spelled else rename(self.broken, self.constant)
 
     @property
     def honest(self) -> Document:
@@ -52,7 +63,7 @@ class Case:
 
     @property
     def honest_unknown(self) -> Document:
-        return rename(self.honest, self.constant)
+        return _dense(list(self.spelled[1])) if self.spelled else rename(self.honest, self.constant)
 
 
 @dataclass(frozen=True)
@@ -200,8 +211,9 @@ def rename(document: Document, old: str) -> Document:
 
 
 class Fuzzer:
-    def __init__(self, document: Document, seed: int) -> None:
-        self.prelude, self.rng = Prelude(document), random.Random(seed)
+    def __init__(self, document: Document, seed: int, literals: float = 0.2) -> None:
+        """``literals`` is the share of cases that break what a literal is made of."""
+        self.prelude, self.rng, self.literals = Prelude(document), random.Random(seed), literals
         # One entry per constant a kernel could know: definitions, theorems, types and constructors.
         self.constants = [(no, item["name"]) for no, line in enumerate(self.prelude.lines) for item in _items(line)
                           if ".probe" not in self.prelude.names[item["name"]]]
@@ -211,9 +223,16 @@ class Fuzzer:
         Every second turn goes to a constant some kernel is known to treat by name."""
         known = [c for c in self.constants if self.prelude.names[c[1]] in TRUSTED_PRELUDE]
         pools = [pool for pool in (self.constants, known) if pool]
+        literals = BUILDERS <= self.prelude.located.keys()
         turns: list[list] = [[] for _ in pools]
         made = turn = 0
         while made < count:
+            if literals and self.rng.random() < self.literals:
+                case = self._literal()
+                if case is not None:
+                    made += 1
+                    yield case
+                continue
             turn = (turn + 1) % len(pools)
             if not turns[turn]:
                 turns[turn] = self.rng.sample(pools[turn], len(pools[turn]))
@@ -340,6 +359,165 @@ class Fuzzer:
         return Case(constant, "pestycydProbe", f"wrong only at {', '.join(map(str, point))}",
                     _dense([*rest, *before[:2], moved, *before[2:], forged, *tail, theorem]),
                     (*(prelude.lines[i] for i in kept), *before, *tail, theorem), True)
+
+    def _literal(self) -> Case | None:
+        """Something a literal is made of is broken.  Its type keeps its famous
+        name, so the second file writes the literals out instead: `"a"` as
+        `String.ofList [Char.ofNat 97]`, bytes as `ByteArray.mk` of a list."""
+        prelude, rng = self.prelude, self.rng
+        made_of = prelude.slice({prelude.located[name] for name in (
+            "String.ofList", "Char.ofNat", "ByteArray", "UInt8.ofNat", "Eq", "False", "True", "Bool", "Nat.beq")})
+        near = [prelude.located[name] for name in LITERAL_PARTS if name in prelude.located]
+        far = [i for i in made_of if any(k in prelude.lines[i] for k in ("def", "inductive"))]
+        targets = {rng.choice(near if rng.random() < 0.6 else far)}
+        while rng.random() < 0.25:
+            targets.add(rng.choice(far))
+        changes: dict[int, Change] = {}
+        self.fresh = prelude.fresh
+        # Most changes make the rest ill-typed; a shifted builder only changes values.
+        shifted = rng.random() < 0.75
+        if shifted:
+            targets = {prelude.located[rng.choice([name for name in SHIFTED if name in prelude.located])]}
+        for target in sorted(targets):
+            change = self._shifted(target) if shifted else rng.choice(self._kinds(prelude.lines[target]))(target)
+            if change is not None:
+                changes[target] = change
+                self.fresh += len(change.added)
+        if not changes:
+            return None
+        text = rng.choice(("", "a", "ab", "zz", "é", "~"))
+        probe = rng.choice(("bytes", "head", "head", "length", "valid", "string", "first") + ("false",) * 6)
+        kept = sorted(made_of.union(*(prelude.slice(change.needs | {i}) for i, change in changes.items())))
+        # A builder may come before `Char.ofNat`, which its replacement mentions.
+        first = prelude.slice({prelude.located["Char.ofNat"]})
+        if shifted and not first & changes.keys():
+            kept = [*(i for i in kept if i in first), *(i for i in kept if i not in first)]
+        honest = [prelude.lines[i] for i in kept]
+        broken = [new for i in kept for new in (
+            [*changes[i].added, changes[i].line] if i in changes else [prelude.lines[i]])]
+        short, spelled = (self._literal_probe(text, probe, written) for written in (False, True))
+        what = "; ".join(f"{change.label} in {self._name(target)}" for target, change in changes.items())
+        if probe == "false":
+            return Case(self._name(min(changes)), f"{text!r} read both ways", what, _dense([*broken, *short]), (*honest, *short), True)
+        return Case(self._name(min(changes)), f"{probe} of {text!r}", what, _dense([*broken, *short]), (*honest, *short),
+                    spelled=(_dense([*broken, *spelled]), (*honest, *spelled)))
+
+    def _shifted(self, no: int) -> Change:
+        """The builder applied to something else: ``f x`` becomes the old
+        ``f (x + 1)``, ``f (c :: l)`` or ``f`` of a fixed argument."""
+        prelude, rng = self.prelude, self.rng
+        names = {name: i for i, name in prelude.names.items()}
+        body, which = prelude.lines[no]["def"], SHIFTED[self._name(no)]
+        added: list[dict] = []
+        real = 2 + max(prelude.names)
+
+        def emit(line: dict) -> int:
+            added.append({"ie": self.fresh + sum("ie" in a for a in added), **line})
+            return added[-1]["ie"]
+
+        const = lambda name, *us: emit({"const": {"name": names[name], "us": list(us)}})  # noqa: E731
+        app = lambda fn, *args: fn if not args else app(emit({"app": {"fn": fn, "arg": args[0]}}), *args[1:])  # noqa: E731
+        binders, at = [], body["type"]
+        while "forallE" in (line := prelude.lines[prelude.tables["ie", at]]):
+            binders.append(line["forallE"])
+            at = line["forallE"]["body"]
+        added.append({"in": real, "str": {"pre": 0, "str": "pestycydReal"}})
+        added.append({"def": {**body, "name": real, "all": [real]}})
+        last = emit({"bvar": 0})
+        letter = lambda: app(const("Char.ofNat"), emit({"natVal": str(rng.choice((98, 122, 233)))}))  # noqa: E731
+        if which == "Nat":
+            how, other = rng.choice((("one more", lambda: app(const("Nat.succ"), last)), ("always 7", lambda: emit({"natVal": "7"}))))
+        elif which == "Char":
+            how, other = "a fixed letter", letter
+        else:
+            how, other = rng.choice((("a letter more", lambda: app(const("List.cons", 0), const("Char"), letter(), last)),
+                                     ("nothing", lambda: app(const("List.nil", 0), const("Char")))))
+        value = emit({"const": {"name": real, "us": [prelude.params[u] for u in body["levelParams"]]}})
+        value = app(value, *(emit({"bvar": len(binders) - 1 - i}) for i in range(len(binders) - 1)), other())
+        for binder in reversed(binders):
+            value = emit({"lam": {**binder, "body": value}})
+        return Change(f"takes {how}", {prelude.located[n] for n in ("Char", "List", "Nat")}, added, {"def": {**body, "value": value}})
+
+    def _literal_probe(self, text: str, probe: str, written: bool) -> list[dict]:
+        """A theorem about a literal that holds in the real prelude."""
+        names = {name: i for i, name in self.prelude.names.items()}
+        fresh = {"ie": self.fresh, "in": 1 + max(self.prelude.names), "il": 1 + max(line.get("il", 0) for line in self.prelude.lines)}
+        out: list[dict] = []
+
+        def emit(key: str, line: dict) -> int:
+            fresh[key] += 1
+            out.append({key: fresh[key] - 1, **line})
+            return fresh[key] - 1
+
+        one = emit("il", {"succ": 0})
+        const = lambda name, *us: emit("ie", {"const": {"name": names[name], "us": list(us)}})  # noqa: E731
+        app = lambda fn, *args: fn if not args else app(emit("ie", {"app": {"fn": fn, "arg": args[0]}}), *args[1:])  # noqa: E731
+        number = lambda n: emit("ie", {"natVal": str(n)})  # noqa: E731
+        lam = lambda type_, body: emit("ie", {"lam": {"name": 0, "type": type_, "body": body, "binderInfo": "default"}})  # noqa: E731
+        field = lambda type_, value: emit("ie", {"proj": {"typeName": names[type_], "idx": 0, "struct": value}})  # noqa: E731
+
+        def sequence(type_: int, items: list[int]) -> int:
+            result = app(const("List.nil", 0), type_)
+            for item in reversed(items):
+                result = app(const("List.cons", 0), type_, item, result)
+            return result
+
+        def string(written: bool = written) -> int:
+            if not written:
+                return emit("ie", {"strVal": text})
+            return app(const("String.ofList"), sequence(const("Char"), [app(const("Char.ofNat"), number(ord(c))) for c in text]))
+
+        def data() -> int:
+            if not written:
+                return emit("ie", {"byteArrayVal": text.encode().hex()})
+            return app(const("ByteArray.mk"), app(const("Array.mk", 0), const("UInt8"), sequence(
+                const("UInt8"), [app(const("UInt8.ofNat"), number(b)) for b in text.encode()])))
+
+        def fold(value: int, step: int, start: int) -> int:
+            byte, nat = const("UInt8"), const("Nat")
+            items = app(const("List", 0), byte)
+            return app(const("List.rec", one, 0), byte, lam(items, nat), number(start),
+                       lam(byte, lam(items, lam(nat, step))), field("Array", field("ByteArray", value)))
+
+        def equal(type_: int, left: int, right: int) -> tuple[int, int]:
+            return app(const("Eq", one), type_, left, right), app(const("Eq.refl", one), type_, right)
+
+        raw = text.encode()
+        if probe == "false":
+            # The literal has its own bytes, and it equals what `String.ofList` builds.
+            # Believing both moves the bytes of the one to the other: `False`.
+            zero, prop = 0, emit("ie", {"sort": 0})
+
+            def holds(value: int) -> int:
+                if self.rng.random() < 0.5 or not raw:
+                    step, start, want = app(const("Nat.succ"), emit("ie", {"bvar": 0})), 0, len(raw)
+                else:
+                    step, start, want = field("Fin", field("BitVec", field("UInt8", emit("ie", {"bvar": 2})))), 999, raw[0]
+                return app(const("Bool.rec", one), lam(const("Bool"), prop), const("False"), const("True"),
+                           app(const("Nat.beq"), fold(field("String", value), step, start), number(want)))
+
+            kind = const("String")
+            motive = lam(kind, lam(app(const("Eq", one), kind, string(False), emit("ie", {"bvar": 0})), holds(emit("ie", {"bvar": 1}))))
+            goal = const("False")
+            proof = app(const("Eq.rec", zero, one), kind, string(False), motive, const("True.intro"), string(True),
+                        app(const("Eq.refl", one), kind, string(False)))
+        elif probe == "valid" and "ByteArray.IsValidUTF8" in names:
+            goal = app(const("ByteArray.IsValidUTF8"), data())
+            proof = emit("ie", {"proj": {"typeName": names["String"], "idx": 1, "struct": string()}})
+        elif probe == "string":
+            goal, proof = equal(const("String"), string(), string())
+        elif probe == "bytes" or probe == "valid":
+            goal, proof = equal(const("ByteArray"), field("String", string()), data())
+        elif probe == "length":
+            goal, proof = equal(const("Nat"), fold(field("String", string()), app(const("Nat.succ"), emit("ie", {"bvar": 0})), 0),
+                                number(len(raw)))
+        else:  # the first byte, of the bytes or of the string
+            byte = field("Fin", field("BitVec", field("UInt8", emit("ie", {"bvar": 2}))))
+            value = field("String", string()) if probe == "first" else data()
+            goal, proof = equal(const("Nat"), fold(value, byte, 999), number(raw[0] if raw else 999))
+        label = emit("in", {"str": {"pre": 0, "str": "pestycydProbe"}})
+        out.append({"thm": {"name": label, "levelParams": [], "type": goal, "value": proof, "all": [label]}})
+        return out
 
     def _edited_term(self, no: int) -> Change | None:
         """Two arguments trade places, or a variable becomes its neighbour."""

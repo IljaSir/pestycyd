@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from pestycyd.cli import main
-from pestycyd.forgegen import BOOL, NAT, Export, booleans, const, equality, lam, logic, naturals, nat, pi
+from pestycyd.forgegen import BOOL, NAT, U, Export, app, booleans, const, equality, lam, logic, naturals, nat, pi, sort
 from pestycyd.minimize import well_formed_export
 from pestycyd.ndjson import Document
 from pestycyd.preludefuzz import UNKNOWN, Fuzzer, rename
@@ -26,6 +26,32 @@ def small_prelude(directory: Path) -> Path:
               lam("a", NAT, lambda _: lam("b", NAT, lambda _: const("Bool.true"))))
     x.declare("def", "seven", NAT, nat(7))
     path = directory / "prelude.ndjson"
+    path.write_text(x.text())
+    return path
+
+
+def string_prelude(directory: Path) -> Path:
+    """What literals are made of: every name in place, the values not meaningful."""
+    x = Export()
+    for part in (logic, equality, booleans, naturals):
+        part(x)
+    x.declare("def", "Nat.beq", pi("a", NAT, lambda _: pi("b", NAT, lambda _: BOOL)),
+              lam("a", NAT, lambda _: lam("b", NAT, lambda _: const("Bool.true"))))
+    of = lambda name, item: app(const(name, 0), const(item))  # noqa: E731
+    x.inductive("List", {"List.nil": [], "List.cons": [lambda ps: ps[0], lambda ps: app(const("List", U), ps[0])]},
+                level=("succ", U), params=(sort(("succ", U)),), levels=("u",))
+    x.inductive("Array", {"Array.mk": [lambda ps: app(const("List", U), ps[0])]}, level=("succ", U), params=(sort(("succ", U)),), levels=("u",))
+    for name, held in (("Fin", "Nat"), ("BitVec", "Fin"), ("UInt8", "BitVec"), ("Char", "Nat")):
+        x.inductive(name, {f"{name}.mk": [lambda _, held=held: const(held)]})
+    x.inductive("ByteArray", {"ByteArray.mk": [lambda _: of("Array", "UInt8")]})
+    x.inductive("String", {"String.ofByteArray": [lambda _: const("ByteArray"), lambda _: const("True")]})
+    byte = lambda n: app(const("UInt8.mk"), app(const("BitVec.mk"), app(const("Fin.mk"), n)))  # noqa: E731
+    x.declare("def", "UInt8.ofNat", pi("n", NAT, lambda _: const("UInt8")), lam("n", NAT, byte))
+    x.declare("def", "Char.ofNat", pi("n", NAT, lambda _: const("Char")), lam("n", NAT, lambda n: app(const("Char.mk"), n)))
+    empty = app(const("ByteArray.mk"), app(const("Array.mk", 0), const("UInt8"), app(const("List.nil", 0), const("UInt8"))))
+    x.declare("def", "String.ofList", pi("l", of("List", "Char"), lambda _: const("String")),
+              lam("l", of("List", "Char"), lambda _: app(const("String.ofByteArray"), empty, const("True.intro"))))
+    path = directory / "strings.ndjson"
     path.write_text(x.text())
     return path
 
@@ -72,6 +98,21 @@ class PreludeFuzzTests(unittest.TestCase):
             self.assertTrue(well_formed_export(case.broken.render().splitlines()), case.change)
             self.assertIn("wrong only at", case.change)
             self.assertIn("thm", case.broken.lines[-1])
+
+    def test_literals_are_broken_and_written_out(self) -> None:
+        document = Document.load(string_prelude(Path(self.directory.name)))
+        cases = list(Fuzzer(document, 3, literals=1.0).cases(150))
+        for case in cases:
+            broken, written = case.broken.render(), case.broken_unknown.render()
+            if case.false or "takes " in case.change:
+                self.assertTrue(well_formed_export(broken.splitlines()), case.change)
+            if not case.false:
+                self.assertTrue("strVal" in broken or "byteArrayVal" in broken)
+                self.assertFalse("strVal" in written or "byteArrayVal" in written)
+        self.assertTrue(any(case.false for case in cases))
+        shifted = {case.constant for case in cases if case.change.startswith("takes ")}
+        self.assertEqual({"UInt8.ofNat", "Char.ofNat", "String.ofList"}, shifted)
+        self.assertFalse(any("read both ways" in c.user for c in Fuzzer(document, 3, literals=0).cases(50)))
 
     def test_rename_moves_the_names_below(self) -> None:
         text = rename(Document.load(self.path), "Nat").render()

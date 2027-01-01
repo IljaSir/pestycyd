@@ -335,9 +335,12 @@ uv run pestycyd prelude /tmp/prelude.ndjson --count 2000 --seed 1
 Lean's own kernel assumes the official prelude, so it is reported here by
 design; that is a policy, not a bug. Names that carry a rule of their own are
 only counted: Lean erases `outParam` and the other binder annotations when it
-builds recursors, so an unknown name cannot stand in for them. Nor can it for
-the types of literals. `generate forged-prelude` covers both with templates: each file ends in an axiom-free proof of `False`
-that rests on one forged constant, so nothing may accept it, and `controls/`
+builds recursors, so an unknown name cannot stand in for them. The same goes
+for what string and byte literals are made of. There the second file writes
+the literal out (`"a"` as `String.ofList [Char.ofNat 97]`), or the theorem reads
+one string both ways and concludes `False`, which nothing may accept.
+`generate forged-prelude` covers annotations and literal types with templates:
+each file ends in an axiom-free proof of `False` that rests on one forged constant, so nothing may accept it, and `controls/`
 holds its valid counterpart:
 
 ```bash
