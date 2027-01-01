@@ -315,8 +315,11 @@ constructors and recursors reused in later terms, see
 `prelude` is the opposite of `--protect-prelude`: it goes after the constants
 themselves, all of them. Each case takes one constant of a real export and
 breaks it or something it is built from: another body of the same type, another
-constant inside a definition or a type's fields, two constructors trading
-places, or wrong metadata. It keeps what the constant needs plus one declaration that uses it. Checkers
+constant inside a definition or a type's fields, swapped arguments or
+variables, two constructors trading places, or wrong metadata; often several
+of these at once. An operation that checkers compute, such as `Nat.mul`, may
+also stay right everywhere except at one point, with a theorem that states the
+right value there. That statement is false, so any accept is a finding. It keeps what the constant needs plus one declaration that uses it. Checkers
 are not compared with each other. Each is asked again about the same broken
 file with that constant under an unknown name; passing the first and failing
 the second means it believed the name. The unbroken file must pass both ways.

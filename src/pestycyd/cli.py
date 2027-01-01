@@ -283,10 +283,11 @@ def prelude_command(config: Config, kernels: tuple[KernelSpec, ...], args: argpa
         for number, case in enumerate(fuzzer.cases(args.count)):
             passed = accepting(kernels, case.broken)
             accepted += len(passed)
-            fooled = tuple(k for k in passed if k not in accepting(passed, case.broken_unknown)) if passed else ()
-            if not fooled:
-                continue
-            sound = accepting(accepting(fooled, case.honest), case.honest_unknown)
+            if case.false:
+                fooled = sound = passed
+            else:
+                fooled = tuple(k for k in passed if k not in accepting(passed, case.broken_unknown)) if passed else ()
+                sound = accepting(accepting(fooled, case.honest), case.honest_unknown) if fooled else ()
             leads += len(fooled) - len(sound)
             if not sound:
                 continue

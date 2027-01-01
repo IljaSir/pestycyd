@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from pestycyd.cli import main
-from pestycyd.forgegen import Export, NAT, booleans, equality, lam, logic, naturals, nat, pi
+from pestycyd.forgegen import BOOL, NAT, Export, booleans, const, equality, lam, logic, naturals, nat, pi
 from pestycyd.minimize import well_formed_export
 from pestycyd.ndjson import Document
 from pestycyd.preludefuzz import UNKNOWN, Fuzzer, rename
@@ -22,6 +22,8 @@ def small_prelude(directory: Path) -> Path:
     binary = pi("a", NAT, lambda _: pi("b", NAT, lambda _: NAT))
     for name, body in (("Nat.mul", lambda a, b: b), ("Nat.add", lambda a, b: a)):
         x.declare("def", name, binary, lam("a", NAT, lambda a: lam("b", NAT, lambda b: body(a, b))))
+    x.declare("def", "Nat.beq", pi("a", NAT, lambda _: pi("b", NAT, lambda _: BOOL)),
+              lam("a", NAT, lambda _: lam("b", NAT, lambda _: const("Bool.true"))))
     x.declare("def", "seven", NAT, nat(7))
     path = directory / "prelude.ndjson"
     path.write_text(x.text())
@@ -49,7 +51,7 @@ class PreludeFuzzTests(unittest.TestCase):
             self.assertIn(UNKNOWN, case.honest_unknown.render())
 
     def test_other_body_keeps_the_export_well_formed(self) -> None:
-        cases = [c for c in Fuzzer(Document.load(self.path), 7).cases(150) if c.change.startswith("body becomes")]
+        cases = [c for c in Fuzzer(Document.load(self.path), 7).cases(600) if c.change.startswith("body becomes")]
         self.assertIn("body becomes argument 1", {case.change for case in cases})
         for case in cases:
             self.assertTrue(well_formed_export(case.broken.render().splitlines()), case.change)
@@ -57,11 +59,19 @@ class PreludeFuzzTests(unittest.TestCase):
     def test_changes_reach_below_the_constant_and_into_types(self) -> None:
         cases = list(Fuzzer(Document.load(self.path), 8).cases(400))
         changes = " ".join(case.change for case in cases)
-        for words in ("below it:", "trade places", "becomes"):
+        for words in ("below it", "trade places", "becomes", "variable", "; "):
             self.assertIn(words, changes)
         for case in cases:
             if "trade places" in case.change or " becomes " in case.change:
                 self.assertTrue(well_formed_export(case.broken.render().splitlines()), case.change)
+
+    def test_one_point_errors_state_a_value_the_definition_does_not_give(self) -> None:
+        cases = [case for case in Fuzzer(Document.load(self.path), 9).cases(400) if case.false]
+        self.assertLessEqual({"Nat.add", "Nat.mul", "Nat.beq"}, {case.constant for case in cases})
+        for case in cases:
+            self.assertTrue(well_formed_export(case.broken.render().splitlines()), case.change)
+            self.assertIn("wrong only at", case.change)
+            self.assertIn("thm", case.broken.lines[-1])
 
     def test_rename_moves_the_names_below(self) -> None:
         text = rename(Document.load(self.path), "Nat").render()
