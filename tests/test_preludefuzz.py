@@ -54,6 +54,15 @@ class PreludeFuzzTests(unittest.TestCase):
         for case in cases:
             self.assertTrue(well_formed_export(case.broken.render().splitlines()), case.change)
 
+    def test_changes_reach_below_the_constant_and_into_types(self) -> None:
+        cases = list(Fuzzer(Document.load(self.path), 8).cases(400))
+        changes = " ".join(case.change for case in cases)
+        for words in ("below it:", "trade places", "becomes"):
+            self.assertIn(words, changes)
+        for case in cases:
+            if "trade places" in case.change or " becomes " in case.change:
+                self.assertTrue(well_formed_export(case.broken.render().splitlines()), case.change)
+
     def test_rename_moves_the_names_below(self) -> None:
         text = rename(Document.load(self.path), "Nat").render()
         self.assertNotIn('"str":"Nat"', text)

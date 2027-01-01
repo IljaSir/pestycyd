@@ -11,6 +11,7 @@ both ways, or the case says nothing.
 
 from __future__ import annotations
 
+import copy
 import random
 from collections import defaultdict
 from collections.abc import Iterator
@@ -52,6 +53,14 @@ class Case:
         return rename(self.honest, self.constant)
 
 
+@dataclass(frozen=True)
+class Change:
+    label: str
+    needs: set[int]  # lines the new declaration refers to
+    added: list[dict]  # new expressions, placed before it
+    line: dict
+
+
 class Prelude:
     def __init__(self, document: Document) -> None:
         self.lines = [*document.lines, *_probes(list(document.lines))]
@@ -73,6 +82,8 @@ class Prelude:
         for no, line in enumerate(self.lines):
             for item in _items(line):
                 self.by_type[item["type"], tuple(item["levelParams"])].append((no, item["name"], item["type"]))
+        self.signature = {name: key for key, found in self.by_type.items() for _, name, _ in found}
+        self.fresh = 1 + max(line["ie"] for line in self.lines if "ie" in line)
         self.quotients = [no for no, line in enumerate(self.lines) if "quot" in line]
         self.params = {line["param"]: line["il"] for line in self.lines if "param" in line}
 
@@ -215,33 +226,98 @@ class Fuzzer:
         probes = [u for u in users if ".probe" in prelude.names[_declared(prelude.lines[u])[0]]]
         user = rng.choice(probes if probes and rng.random() < 0.5 else users) if users else no
         constant = prelude.names[name]
-        donor = self._other_body(no) if "def" in prelude.lines[no] and rng.random() < 0.7 else None
-        roots = {no, user} | (donor[1] if donor else set())
-        kept = sorted(prelude.slice(roots))
-        sliced = [prelude.lines[i] for i in kept]
-        if any(key in line and constant.split(".")[0] == constant and constant in wanted
-               for line in sliced for key, wanted in LITERAL_ROOTS.items()):
-            return None  # a literal keeps its type's famous name; forgegen covers these
+        # A checker that compares only the constant itself misses a change below it.
+        target = no
+        if rng.random() < 0.4:
+            below = [i for i in prelude.slice({no}) if i < no and any(k in prelude.lines[i] for k in ("def", "inductive"))]
+            target = rng.choice(below) if below else no
+        kinds = [self._other_constant]
+        if "def" in prelude.lines[target]:
+            kinds += [self._other_body] * 2
+        elif "inductive" in prelude.lines[target]:
+            kinds.append(self._swapped_constructors)
+        change = rng.choice(kinds)(target) if rng.random() < 0.8 else None
+        kept = sorted(prelude.slice({no, user} | (change.needs if change else set())))
         if len(kept) > LARGE and rng.random() > 0.1:
             return None
-        if donor:
-            change, _, build = donor
-            at = kept.index(no)
-            fresh = 1 + max(line["ie"] for line in sliced if "ie" in line)
-            added, value = build(fresh)
-            changed = {"def": {**sliced[at]["def"], "value": value}}
-            broken = _dense([*sliced[:at], *added, changed, *sliced[at + 1:]])
+        sliced = [prelude.lines[i] for i in kept]
+        if any(key in line and constant in wanted for line in sliced for key, wanted in LITERAL_ROOTS.items()):
+            return None  # a literal keeps its type's famous name; forgegen covers these
+        at = kept.index(target)
+        if change:
+            what = change.label
+            broken = _dense([*sliced[:at], *change.added, change.line, *sliced[at + 1:]])
         else:
             honest = _dense(sliced)
-            own = kept.index(no)
-            options = [m for campaign in selected(list(CAMPAIGNS)) for m in campaign.generate(honest) if m.line == own]
+            options = [m for campaign in selected(list(CAMPAIGNS)) for m in campaign.generate(honest) if m.line == at]
             if not options:
                 return None
             mutation = rng.choice(options)
-            change, broken = f"{mutation.campaign}/{mutation.label}", honest.mutated(mutation)
-        return Case(constant, prelude.names[_declared(prelude.lines[user])[0]], change, broken, tuple(sliced))
+            what, broken = f"{mutation.campaign}/{mutation.label}", honest.mutated(mutation)
+        if constant not in _name_strings(list(broken.lines)).values():
+            return None  # the change took the name itself away
+        if target != no:
+            what = f"{prelude.names[_declared(prelude.lines[target])[0]]} below it: {what}"
+        return Case(constant, prelude.names[_declared(prelude.lines[user])[0]], what, broken, tuple(sliced))
 
-    def _other_body(self, no: int):
+    def _swapped_constructors(self, no: int) -> Change | None:
+        """Two constructors of one type trade names, and so their order."""
+        line = self.prelude.lines[no]
+        names = [ctor["name"] for ctor in line["inductive"]["ctors"]]
+        if len(names) < 2:
+            return None
+        a, b = self.rng.sample(names, 2)
+        trade = {a: b, b: a}
+        line = copy.deepcopy(line)
+        for type_ in line["inductive"]["types"]:
+            type_["ctors"] = [trade.get(n, n) for n in type_["ctors"]]
+        for ctor in line["inductive"]["ctors"]:
+            ctor["name"] = trade.get(ctor["name"], ctor["name"])
+        for rec in line["inductive"]["recs"]:
+            for rule in rec["rules"]:
+                rule["ctor"] = trade.get(rule["ctor"], rule["ctor"])
+        return Change(f"{self.prelude.names[a]} and {self.prelude.names[b]} trade places", set(), [], line)
+
+    def _other_constant(self, no: int) -> Change | None:
+        """One constant is replaced by another of the same type everywhere in
+        the declaration; a type keeps its recursor in step."""
+        prelude = self.prelude
+        inside, pending = set(), [no]
+        while pending:
+            at = pending.pop()
+            if at not in inside:
+                inside.add(at)
+                pending += [i for i in prelude.references[at] if "ie" in prelude.lines[i]]
+        own = set(_declared(prelude.lines[no]))
+        used = sorted({prelude.lines[i]["const"]["name"] for i in inside if "const" in prelude.lines[i]} - own)
+        options = [(old, where, new) for old in used if old in prelude.signature
+                   for where, new, _ in prelude.by_type[prelude.signature[old]] if where < no and new != old]
+        if not options:
+            return None
+        old, where, new = self.rng.choice(options)
+        moved: dict[int, int] = {}
+        added = []
+        for i in sorted(inside):
+            line = prelude.lines[i]
+            hit = line.get("const", {}).get("name") == old
+            if i != no and not hit and not any(
+                    (owner := _resolve(line, path)) is not None and owner.get(field) in moved
+                    for path, field in expression_reference_sites(line)):
+                continue
+            line = copy.deepcopy(line)
+            if hit:
+                line["const"]["name"] = new
+            for path, field in expression_reference_sites(line):
+                owner = _resolve(line, path)
+                if owner is not None and owner.get(field) in moved:
+                    owner[field] = moved[owner[field]]
+            if i == no:
+                return Change(f"{prelude.names[old]} becomes {prelude.names[new]}", {where}, added, line)
+            moved[line["ie"]] = line["ie"] = prelude.fresh + len(added)
+            added.append(line)
+        return None
+
+    def _other_body(self, no: int) -> Change | None:
         """Another closed value of the same type: a different constant of that
         type, one of the arguments, or a constant of the result type."""
         prelude = self.prelude
@@ -252,14 +328,6 @@ class Fuzzer:
         while "forallE" in (line := prelude.lines[prelude.tables["ie", at]]):
             binders.append(line["forallE"])
             at = line["forallE"]["body"]
-
-        def wrap(inner: dict):
-            def build(fresh: int):
-                added = [{"ie": fresh, **inner}]
-                for binder in reversed(binders if wrapped else []):
-                    added.append({"ie": fresh + len(added), "lam": {**binder, "body": fresh + len(added) - 1}})
-                return added, added[-1]["ie"]
-            return build
 
         options = []
         for wrapped_choice, type_ in ((False, body["type"]), (True, at)):
@@ -272,4 +340,7 @@ class Fuzzer:
         if not options:
             return None
         wrapped, label, needs, inner = self.rng.choice(options)
-        return f"body becomes {label}", needs, wrap(inner)
+        added = [{"ie": prelude.fresh, **inner}]
+        for binder in reversed(binders if wrapped else []):
+            added.append({"ie": prelude.fresh + len(added), "lam": {**binder, "body": prelude.fresh + len(added) - 1}})
+        return Change(f"body becomes {label}", needs, added, {"def": {**body, "value": added[-1]["ie"]}})

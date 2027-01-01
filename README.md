@@ -313,9 +313,10 @@ constructors and recursors reused in later terms, see
 [`tools/kernel_gen/`](tools/kernel_gen/README.md).
 
 `prelude` is the opposite of `--protect-prelude`: it goes after the constants
-themselves, all of them. Each case takes one constant of a real export, gives
-it a wrong body (another constant of its type, one of its arguments) or wrong
-metadata, and keeps what it needs plus one declaration that uses it. Checkers
+themselves, all of them. Each case takes one constant of a real export and
+breaks it or something it is built from: another body of the same type, another
+constant inside a definition or a type's fields, two constructors trading
+places, or wrong metadata. It keeps what the constant needs plus one declaration that uses it. Checkers
 are not compared with each other. Each is asked again about the same broken
 file with that constant under an unknown name; passing the first and failing
 the second means it believed the name. The unbroken file must pass both ways.
