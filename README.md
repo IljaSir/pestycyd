@@ -312,6 +312,42 @@ For blocks built directly as kernel expressions, with their accepted
 constructors and recursors reused in later terms, see
 [`tools/kernel_gen/`](tools/kernel_gen/README.md).
 
+`prelude` is the opposite of `--protect-prelude`: it goes after the constants
+themselves, all of them. Each case takes one constant of a real export and
+breaks it or something it is built from: another body of the same type, another
+constant inside a definition or a type's fields, swapped arguments or
+variables, two constructors trading places, or wrong metadata; often several
+of these at once. An operation that checkers compute, such as `Nat.mul`, may
+also stay right everywhere except at one point, with a theorem that states the
+right value there. That statement is false, so any accept is a finding. It keeps what the constant needs plus one declaration that uses it. Checkers
+are not compared with each other. Each is asked again about the same broken
+file with that constant under an unknown name; passing the first and failing
+the second means it believed the name. The unbroken file must pass both ways.
+Half of the cases go to constants that checkers are known to treat by name,
+with `op a b = v := rfl` probes added for the computed ones; the other half
+goes round the whole prelude:
+
+```bash
+leanexport Init.Prelude > /tmp/prelude.ndjson
+uv run pestycyd prelude /tmp/prelude.ndjson --count 2000 --seed 1
+```
+
+Lean's own kernel assumes the official prelude, so it is reported here by
+design; that is a policy, not a bug. Names that carry a rule of their own are
+only counted: Lean erases `outParam` and the other binder annotations when it
+builds recursors, so an unknown name cannot stand in for them. The same goes
+for what string and byte literals are made of. There the second file writes
+the literal out (`"a"` as `String.ofList [Char.ofNat 97]`), or the theorem reads
+one string both ways and concludes `False`, which nothing may accept.
+`generate forged-prelude` covers annotations and literal types with templates:
+each file ends in an axiom-free proof of `False` that rests on one forged constant, so nothing may accept it, and `controls/`
+holds its valid counterpart:
+
+```bash
+uv run pestycyd generate forged-prelude /tmp/forged --count 200 --seed 1
+uv run pestycyd matrix /tmp/forged/*.ndjson /tmp/forged/controls/*.ndjson
+```
+
 `generate nested` goes where hand-written recursor applications cannot:
 mutual blocks of one to three types, optionally `Bool`-indexed, whose fields
 nest the block up to three containers deep through `List`, `Option`, `×`,

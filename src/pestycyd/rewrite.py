@@ -411,7 +411,7 @@ TRUSTED_PRELUDE = frozenset(
         "Eq", "Quot", "Quot.mk", "Quot.lift", "Quot.ind",
         # Binder annotations the kernel strips by name when it generates
         # recursors; kefir declines a block whose outParam is not the identity.
-        "outParam", "optParam", "autoParam",
+        "outParam", "semiOutParam", "optParam", "autoParam",
     }
 )
 
