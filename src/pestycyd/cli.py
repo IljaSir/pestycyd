@@ -20,7 +20,7 @@ from .bench import run_bench
 from .efficacy import run_efficacy
 from .campaigns import CAMPAIGNS, selected as selected_campaigns
 from .config import Config, KernelSpec, load_config
-from . import indgen, nestgen, propgen
+from . import forgegen, indgen, nestgen, preludefuzz, propgen
 from .generators import app_spine, con_k_params, deep_binder
 from .locate import declarations, first_refusal, prefix
 from .minimize import ddmin, well_formed_export
@@ -205,6 +205,19 @@ def generate_props(
     )
 
 
+def generate_forged_prelude(
+    _config: Config | None, _kernels: tuple[KernelSpec, ...], args: argparse.Namespace
+) -> int:
+    controls = args.output / "controls"
+    controls.mkdir(parents=True, exist_ok=True)
+    forgeries = forgegen.generate(args.count, args.seed)
+    for forgery in forgeries:
+        atomic_text(args.output / f"{forgery.name}.ndjson", forgery.forged)
+        atomic_text(controls / f"{forgery.name}.ndjson", forgery.control)
+    print(f"generated {len(forgeries)} must-reject files into {args.output} (valid controls under {controls})")
+    return 0
+
+
 def _write_generated(results: list[indgen.Generated], args: argparse.Namespace) -> int:
     rejects = args.output / "rejects"
     args.output.mkdir(parents=True, exist_ok=True)
@@ -253,6 +266,42 @@ def baseline_statuses(path: Path) -> dict[Path, dict[str, str]]:
         Path(run["file"]).resolve(): {name: result["status"] for name, result in run["results"].items()}
         for run in report["runs"]
     }
+
+
+def prelude_command(config: Config, kernels: tuple[KernelSpec, ...], args: argparse.Namespace) -> int:
+    """Break one constant at a time; report kernels that pass it for its name."""
+    fuzzer = preludefuzz.Fuzzer(Document.load(args.export), args.seed)
+    found: dict[tuple[str, str], int] = {}
+    accepted = leads = 0
+    with tempfile.TemporaryDirectory(prefix="pestycyd-prelude-") as raw:
+        def accepting(among: tuple[KernelSpec, ...], document: Document) -> tuple[KernelSpec, ...]:
+            path = Path(raw) / "case.ndjson"
+            path.write_text(document.render())
+            results = run_matrix(among, path, args.workers)
+            return tuple(kernel for kernel in among if results[kernel.name].status == "accept")
+
+        for number, case in enumerate(fuzzer.cases(args.count)):
+            passed = accepting(kernels, case.broken)
+            accepted += len(passed)
+            fooled = tuple(k for k in passed if k not in accepting(passed, case.broken_unknown)) if passed else ()
+            if not fooled:
+                continue
+            sound = accepting(accepting(fooled, case.honest), case.honest_unknown)
+            leads += len(fooled) - len(sound)
+            if not sound:
+                continue
+            args.output.mkdir(parents=True, exist_ok=True)
+            stem = args.output / f"{args.seed}-{number:05d}-{case.constant}"
+            atomic_text(stem.with_name(stem.name + ".ndjson"), case.broken.render())
+            atomic_text(stem.with_name(stem.name + ".unknown.ndjson"), case.broken_unknown.render())
+            for kernel in sound:
+                found[kernel.name, case.constant] = found.get((kernel.name, case.constant), 0) + 1
+            print(f"TRUSTS {', '.join(k.name for k in sound)}: {case.constant} ({case.change}), used by {case.user}", flush=True)
+    for (kernel, constant), times in sorted(found.items()):
+        print(f"{kernel} believes {constant} by name: {times} cases")
+    print(f"{args.count} cases, {accepted} accepted runs, {len(found)} trusted names; {leads} accepts where the name "
+          "itself carries a rule (binder annotations), not judged")
+    return 1 if found else 0
 
 
 def matrix_command(config: Config, kernels: tuple[KernelSpec, ...], args: argparse.Namespace) -> int:
@@ -1329,6 +1378,13 @@ def parser() -> argparse.ArgumentParser:
     generator.add_argument("depth", type=int)
     generator.add_argument("output", type=Path)
     generator.set_defaults(function=generate_app_spine, no_config=True)
+    generator = generators.add_parser(
+        "forged-prelude", help="axiom-free proofs of False resting on a prelude constant that is not what its name says"
+    )
+    generator.add_argument("output", type=Path)
+    generator.add_argument("--count", type=int, default=100)
+    generator.add_argument("--seed", type=int, default=0)
+    generator.set_defaults(function=generate_forged_prelude, no_config=True)
     for name, function, help_text in (
         ("inductives", generate_inductives,
          "random inductive families elaborated by Lean, with fold theorems and off-by-one rejects"),
@@ -1350,6 +1406,14 @@ def parser() -> argparse.ArgumentParser:
                 help="also serialize each single family with a large recursor (must reject unless Lean grants it)",
             )
         generator.set_defaults(function=function, no_config=True)
+
+    command = sub.add_parser("prelude", help="break every prelude constant in turn and find checkers that trust its name")
+    command.add_argument("export", type=Path, help="export of Init.Prelude or a larger module")
+    command.add_argument("--count", type=int, default=2000)
+    command.add_argument("--seed", type=int, default=0)
+    command.add_argument("--output", type=Path, default=Path("prelude-findings"))
+    command.add_argument("--workers", type=int, default=None)
+    command.set_defaults(function=prelude_command)
 
     command = sub.add_parser("matrix", help="run inputs through a kernel matrix")
     command.add_argument("paths", nargs="+")
