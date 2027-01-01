@@ -109,7 +109,7 @@ class Export:
         self.rename = rename or {}
         self.lines: list[dict[str, object]] = [{"meta": {
             "exporter": {"name": "lean4export", "version": "3.2.0"}, "format": {"version": "3.2.0"},
-            "lean": {"githash": "pestycyd-generated", "version": "4.38.0-rc1"},
+            "lean": {"githash": "4b0b4e960f459d46bcc702df65fcda065cba602f", "version": "4.38.0-rc1"},
         }}]
         self.names: dict[str, int] = {"": 0}
         self.levels: dict[object, int] = {0: 0}
