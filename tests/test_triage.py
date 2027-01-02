@@ -201,6 +201,36 @@ class TriageTests(unittest.TestCase):
         for lineage in (["single-fault/partial-in-safe"], ["metadata-boundaries/drop-tail"]):
             self.assertFalse(self._restricted_case(body, lineage).known, lineage)
 
+    def test_con_pinned_basis_name_is_known(self) -> None:
+        reason = "reserved basis name: the block is not the pinned one [at inductive False, fold position 3]"
+        verdict = triage(
+            load_triage(),
+            "prop-disguise",
+            "inductive-types-0-type-imax-0-0",
+            "differential",
+            {
+                "official": result("accept"),
+                "con-leche": result("reject", f"con-leche: invalid: {reason} (--verified) t=0.0s"),
+                "con-ron": result("reject", f"con-ron: rejected: {reason} (--verified) t=0.2s"),
+                "gruszka": result("accept"),
+            },
+        )
+        self.assertTrue(verdict.known)
+        self.assertEqual(verdict.rule_ids, ("con-pinned-basis-name",))
+
+    def test_con_pinned_basis_name_does_not_explain_accepts(self) -> None:
+        verdict = triage(
+            load_triage(),
+            "prop-disguise",
+            "inductive-types-0-type-imax-0-0",
+            "differential",
+            {
+                "official": result("reject", "(kernel) declaration type mismatch"),
+                "con-leche": result("accept", "reserved basis name: the block is not the pinned one"),
+            },
+        )
+        self.assertFalse(verdict.known)
+
     def test_builtin_rules_load(self) -> None:
         ids = [rule.id for rule in load_triage()]
         self.assertIn("kefir-resource-budget", ids)
