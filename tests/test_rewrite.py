@@ -346,6 +346,19 @@ class CanonicalFalseTheoremTests(unittest.TestCase):
 
 
 class PreludeLinesTests(unittest.TestCase):
+    def test_names_the_kernel_looks_up_are_frozen(self) -> None:
+        # eagerReduce, UInt8.ofNat and String.ofByteArray, each declared as an axiom
+        # of type Sort 0, next to a user declaration
+        meta = {"meta": {"exporter": {"name": "lean4export", "version": "3.2.0"}, "format": {"version": "3.2.0"}}}
+        lines = [meta, {"in": 1, "str": {"pre": 0, "str": "eagerReduce"}}, {"in": 2, "str": {"pre": 0, "str": "UInt8"}},
+                 {"in": 3, "str": {"pre": 2, "str": "ofNat"}}, {"in": 4, "str": {"pre": 0, "str": "String"}},
+                 {"in": 5, "str": {"pre": 4, "str": "ofByteArray"}}, {"in": 6, "str": {"pre": 0, "str": "mine"}},
+                 {"ie": 0, "sort": 0}]
+        for n in (1, 3, 5, 6):
+            lines.append({"axiom": {"isUnsafe": False, "levelParams": [], "name": n, "type": 0}})
+        protected = prelude_lines(Document(tuple(lines)))
+        self.assertEqual([i in protected for i in range(8, 12)], [True, True, True, False])
+
     def test_trusted_constants_and_their_dependencies_are_frozen(self) -> None:
         path = Path(__file__).resolve().parents[1] / "corpus/real/slice-s1.ndjson"
         document = Document.load(path)

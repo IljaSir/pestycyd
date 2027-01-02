@@ -409,8 +409,21 @@ TRUSTED_PRELUDE = frozenset(
         "Nat.shiftRight", "Nat.pow", "Nat.log2", "Nat.pred",
         "String", "String.mk", "String.ofList", "Char", "Char.ofNat", "List", "Bool",
         "Eq", "Quot", "Quot.mk", "Quot.lift", "Quot.ind",
+        # Names newer kernels look up (checked on nightly-2026-12-20):
+        # src/kernel/type_checker.cpp, initialize_type_checker (ByteArray,
+        # ByteArray.size, ByteArray.getAsNat!, eagerReduce, and Bool.true, which
+        # Bool covers) and src/kernel/inductive.cpp, initialize_inductive (Array.mk
+        # and UInt8.ofNat, which byte-array literals expand to).
+        "ByteArray", "ByteArray.mk", "ByteArray.size", "ByteArray.getAsNat!",
+        "Array", "Array.mk", "UInt8.ofNat", "eagerReduce",
+        # String's constructor in newer toolchains (Init/Prelude.lean: `structure
+        # String where ofByteArray ::`). String.mk and String.ofList above are those
+        # of older ones.
+        "String.ofByteArray",
         # Binder annotations the kernel strips by name when it generates
-        # recursors; kefir declines a block whose outParam is not the identity.
+        # recursors (consume_type_annotations, src/kernel/expr.cpp, which calls
+        # Expr.consumeTypeAnnotations in src/Lean/Expr.lean, from inductive.cpp).
+        # kefir declines a block whose outParam is not the identity.
         "outParam", "semiOutParam", "optParam", "autoParam",
     }
 )

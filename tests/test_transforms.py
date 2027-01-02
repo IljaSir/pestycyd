@@ -245,6 +245,14 @@ class TransformTests(unittest.TestCase):
         document = Document((META, *names))
         self.assertEqual([rename_safe(document, n) for n in (1, 3, 4)], [False, False, True])
 
+    def test_rename_spares_every_name_the_kernel_looks_up(self) -> None:
+        names = [{"in": 1, "str": {"pre": 0, "str": "semiOutParam"}}, {"in": 2, "str": {"pre": 0, "str": "ByteArray"}},
+                 {"in": 3, "str": {"pre": 2, "str": "size"}}, {"in": 4, "str": {"pre": 2, "str": "getAsNat!"}},
+                 {"in": 5, "str": {"pre": 0, "str": "eagerReduce"}}, {"in": 6, "str": {"pre": 0, "str": "Bool"}},
+                 {"in": 7, "str": {"pre": 6, "str": "true"}}, {"in": 8, "str": {"pre": 0, "str": "myDef"}}]
+        document = Document((META, *names))
+        self.assertEqual([rename_safe(document, n) for n in range(1, 9)], [False] * 7 + [True])
+
     def test_safety_and_index_faults_differ_from_their_controls_in_one_place(self) -> None:
         for fault in SAFETY_FAULTS:
             bad, good = append_safety_fault(self.document, fault), append_safety_fault(self.document, fault, True)
