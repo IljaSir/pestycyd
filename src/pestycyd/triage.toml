@@ -170,6 +170,18 @@ expected = ["reject"]
 sites = ["inductive.recs.rules*", "inductive.recs.all", "inductive.recs.k", "inductive.types.all"]
 
 [[rule]]
+id = "con-pinned-basis-name"
+why = """con-* (con-leche, con-ron and their kin) pin a few core types by name (False
+among them): a block with such a name must be exactly their pinned block, or they reject
+it. A mutant that keeps the name and respells the block without changing its meaning,
+such as prop-disguise's `False : Sort (imax 0 0)`, is still valid, and the reference
+accepts it. Deliberate strictness of con-*, not a bug."""
+kernels = ["con-*"]
+status = ["reject"]
+expected = ["accept"]
+output = "reserved basis name: the block is not the pinned one"
+
+[[rule]]
 id = "con-rederived-recursor"
 why = """The reference rejects only the serialized recursor, which no longer
 matches the (still valid) block; con-* derive the recursor and accept."""
