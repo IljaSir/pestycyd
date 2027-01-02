@@ -687,15 +687,19 @@ def swap_independent_declarations(
 # (Nat.add, String.append, ...), and Quot primitives are recognized the
 # same way.  Renaming such a declaration changes what the checker trusts,
 # so the metamorphic-rename oracle must not touch them.  The kernel also
-# strips the binder annotations ``outParam``/``optParam``/``autoParam`` by
-# name when it generates recursors (renamed, ``HMod.rec`` no longer matches).
+# strips the binder annotations ``outParam``/``semiOutParam``/``optParam``/``autoParam``
+# by name when it generates recursors (renamed, ``HMod.rec`` no longer matches).
 SENSITIVE_NAME_ROOTS = frozenset(
     {
         "Nat", "String", "Char", "Quot",
         "Int", "Float", "USize", "ISize",
         "UInt8", "UInt16", "UInt32", "UInt64",
         "Int8", "Int16", "Int32", "Int64",
-        "outParam", "optParam", "autoParam",
+        "outParam", "semiOutParam", "optParam", "autoParam",
+        # looked up by name in src/kernel/type_checker.cpp and inductive.cpp of
+        # newer kernels: byte-array literals and their expansion, Bool.true,
+        # eagerReduce
+        "ByteArray", "Array", "Bool", "eagerReduce",
     }
 )
 
